@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reciprocal studio</title>
+<meta name="claude:search" content="Reciprocal studio is an interactive instrument for making art from diffraction patterns. It evaluates the squared Fourier transform of crystals, quasicrystals and single molecules analytically for every pixel on the GPU, seen through curved sections, Ewald spheres, spherical shells and polar unwraps, with three independent colour channels. Any parameter can carry a slow oscillator for seamless loops. Sketches and their renders live in a browser-local workspace, and every PNG still and frame-exact WebM loop carries the exact state that made it.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="src/ui/style.css" data-inline>
+</head>
+<body>
+<div id="app">
+  <main id="stage" aria-label="Diffraction image">
+    <div id="frame">
+      <div id="wrap">
+        <canvas id="view" aria-label="Diffraction pattern. Drag to pan, wheel to zoom, shift-drag to rotate."></canvas>
+        <canvas id="inset" aria-label="Real-space unit cell; drag the coloured elements to move them."></canvas>
+        <div id="err" role="alert" hidden></div>
+        <div id="toast" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+    <div id="transport"></div>
+  </main>
+  <aside id="panel" aria-label="Controls"></aside>
+</div>
+<div id="overlay" hidden></div>
+<script type="module" src="src/main.js" data-inline></script>
+</body>
+</html>
