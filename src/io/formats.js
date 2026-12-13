@@ -11,14 +11,15 @@
 // Imported files are untrusted: states go through normalizeState (the schema
 // sanitiser), metadata is rebuilt field by field, a render's media type comes
 // from its bytes (PNG, WebM or MP4, nothing else) and never from the file, file
-// names are reduced to safe base names, and zips are unpacked only for expected
-// entry names and within size limits.
+// names are reduced to safe base names, zips are unpacked only for expected
+// entry names and within size limits, and PNGs larger than MAX_PNG_SIDE (read
+// from the header) are refused before anything decodes them.
 
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { BUILD } from '../build-info.js';
 import { STATE_VERSION, normalizeState } from '../state.js';
 import { MAX_NAME, text, toNumber } from '../state-sanitize.js';
-import { addITXt, readText, isPNG } from './png.js';
+import { addITXt, readText, isPNG, pngSize } from './png.js';
 
 export const PNG_KEY = 'reciprocal-state';
 const json = (o) => strToU8(JSON.stringify(o, null, 2));
@@ -45,6 +46,18 @@ export function sniffMedia(b) {
   if (b && b.length > 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return { kind: 'video', mime: 'video/mp4', ext: 'mp4' }; // 'ftyp'
   return null;
 }
+
+/** Largest PNG side accepted from a file. Checked from the IHDR header, before any decode. */
+export const MAX_PNG_SIDE = 16384;
+/** Why a PNG's declared size is not acceptable (a message), or null if it is. */
+function pngProblem(b) {
+  const s = pngSize(b);
+  if (!s || !s.width || !s.height) return 'has no valid PNG header';
+  if (s.width > MAX_PNG_SIDE || s.height > MAX_PNG_SIDE) return `declares ${s.width} × ${s.height} px; the limit is ${MAX_PNG_SIDE} px on each side`;
+  return null;
+}
+/** A thumbnail is kept only if it is a PNG of an acceptable size; otherwise it is dropped (a new one is made). */
+const okThumb = (b) => (isPNG(b) && !pngProblem(b) ? b : null);
 
 export function sketchMeta(s = {}) {
   const o = obj(s);
@@ -212,8 +225,9 @@ function bundleItem(name, files, prefix = '') {
   if (!type || (raw.kind !== undefined && raw.kind !== type.kind)) {
     throw new Error(`${name}: ${prefix}${raw.file} is not a PNG still or a WebM/MP4 video of the kind its render.json declares.`);
   }
-  const thumb = isPNG(files[prefix + 'thumb.png']) ? files[prefix + 'thumb.png'] : null;
-  return { sketch, state, renders: [{ render: renderInfo(raw, type, raw.file), state, media, thumb }] };
+  const big = type.kind === 'still' && pngProblem(media);
+  if (big) throw new Error(`${name}: ${prefix}${raw.file} ${big}.`);
+  return { sketch, state, renders: [{ render: renderInfo(raw, type, raw.file), state, media, thumb: okThumb(files[prefix + 'thumb.png']) }] };
 }
 
 /**
@@ -223,6 +237,8 @@ function bundleItem(name, files, prefix = '') {
  */
 export function parseImport(name, bytes) {
   if (isPNG(bytes)) {
+    const big = pngProblem(bytes);
+    if (big) throw new Error(`${name}: this PNG ${big}.`);
     const txt = readText(bytes, PNG_KEY);
     if (!txt) throw new Error(`${name}: this PNG has no embedded Reciprocal state.`);
     const p = parseJSON(txt, `${name}: the embedded state`);
@@ -244,7 +260,7 @@ export function parseImport(name, bytes) {
       if (ws.sketches.length > 1000) throw new Error(`${name}: more than 1000 sketches in one workspace.`);
       const items = ws.sketches.map((e0) => {
         const e = obj(e0);
-        const thumb = typeof e.thumb === 'string' && isPNG(files[e.thumb]) ? files[e.thumb] : null;
+        const thumb = typeof e.thumb === 'string' ? okThumb(files[e.thumb]) : null;
         const renders = (Array.isArray(e.renders) ? e.renders : [])
           .map((r) => (typeof r?.dir === 'string' && RENDER_DIR.test(r.dir) ? bundleItem(name, files, r.dir)?.renders[0] : null))
           .filter(Boolean);

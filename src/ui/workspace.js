@@ -12,17 +12,30 @@ import { clone, normalizeState, STATE_VERSION } from '../state.js';
 import { BUILD } from '../build-info.js';
 
 const iso = () => new Date().toISOString();
+const date = (s) => (typeof s === 'string' || typeof s === 'number' ? new Date(s) : new Date(NaN));
 const when = (s) => {
-  if (!s) return '—';
-  const d = new Date(s);
-  return isNaN(d) ? '—' : d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const d = date(s);
+  return !s || isNaN(d) ? '—' : d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 const short = (s) => {
-  const d = new Date(s);
+  const d = date(s);
   return isNaN(d) ? '—' : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 const mb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(0, Math.round(n / 1e3))} kB`);
-const engineText = (e) => (e ? `${e.version}${e.git ? '+' + e.git : ''}` : '?');
+const str = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '?');
+const engineText = (e) => (e && typeof e === 'object' ? `${str(e.version)}${typeof e.git === 'string' && e.git ? '+' + e.git : ''}` : '?');
+
+/**
+ * A stored sketch record with its metadata rebuilt (sketchMeta) before anything displays it:
+ * browser storage may hold records from older builds or edited by hand. The id is kept as
+ * stored, so even an odd record can be opened or deleted.
+ */
+const readable = (rec) => rec && typeof rec === 'object' ? {
+  ...rec, ...sketchMeta(rec), id: rec.id, thumb: rec.thumb instanceof Blob ? rec.thumb : null,
+  schemaVersion: Number.isInteger(rec.schemaVersion) ? rec.schemaVersion : null,
+} : null;
+const getSketch = async (ws, id) => readable(await ws.getSketch(id));
+const listSketches = async (ws) => (await ws.listSketches()).map(readable).filter(Boolean);
 const ACCEPT = '.json,.png,.zip,application/json,image/png,application/zip';
 
 // ---- boot ---------------------------------------------------------------------------
@@ -33,7 +46,7 @@ export async function initWorkspace() {
   try { draft = await ws.getDraft(); } catch (e) { draft = null; }
   if (!draft) {
     const id = prefs.get('lastSketch');
-    if (id) { try { last = await ws.getSketch(id); } catch (e) { last = null; } }
+    if (id) { try { last = await getSketch(ws, id); } catch (e) { last = null; } }
   }
   return { ws, draft, last };
 }
@@ -48,7 +61,7 @@ export async function attachWorkspace(ctx, { ws, draft, last, hot }) {
   const meta = draft?.doc || (last ? last : null);
   if (meta?.id) {
     let rec = null;
-    try { rec = await ws.getSketch(meta.id); } catch (e) { rec = null; }
+    try { rec = await getSketch(ws, meta.id); } catch (e) { rec = null; }
     if (rec) {
       const m = sketchMeta(rec);
       ctx.doc = { id: rec.id, name: m.name, notes: m.notes, tags: m.tags, created: m.created, savedJSON: JSON.stringify(normalizeState(rec.state)), dirty: false };
@@ -174,7 +187,7 @@ export async function saveSketch(ctx, { asNew = false } = {}) {
   const d = ctx.doc;
   const state = clone(store.state);
   const now = iso();
-  const old = !asNew && d.id ? await ws.getSketch(d.id) : null;
+  const old = !asNew && d.id ? await getSketch(ws, d.id) : null;
   const rec = {
     id: old ? old.id : newId('s'),
     name: (d.name || state.name || 'Untitled').trim() || 'Untitled',
@@ -191,7 +204,7 @@ export async function saveSketch(ctx, { asNew = false } = {}) {
 }
 
 export async function openSketch(ctx, id, { quiet = false } = {}) {
-  const rec = await ctx.ws.getSketch(id);
+  const rec = await getSketch(ctx.ws, id);
   if (!rec) throw new Error('That sketch no longer exists.');
   const prev = { doc: { ...ctx.doc }, state: clone(ctx.store.state) };
   const risky = prev.doc.dirty && prev.doc.id !== id;
@@ -203,7 +216,7 @@ export async function openSketch(ctx, id, { quiet = false } = {}) {
 }
 
 async function duplicateSketch(ctx, id) {
-  const rec = await ctx.ws.getSketch(id);
+  const rec = await getSketch(ctx.ws, id);
   const now = iso();
   const copy = { ...rec, id: newId('s'), name: `${rec.name} (copy)`, created: now, modified: now };
   await ctx.ws.putSketch(copy);
@@ -219,7 +232,7 @@ async function deleteSketch(ctx, id) {
   await refreshList(ctx);
   ctx.rebuild();
   const n = removed.renders.length;
-  ctx.toast(`Deleted “${removed.sketch?.name}”${n ? ` and ${n} render${n > 1 ? 's' : ''}` : ''}.`, {
+  ctx.toast(`Deleted “${readable(removed.sketch)?.name ?? 'sketch'}”${n ? ` and ${n} render${n > 1 ? 's' : ''}` : ''}.`, {
     action: {
       label: 'Undo',
       fn: () => guard(ctx, async () => {
@@ -256,7 +269,7 @@ async function updateRecord(ctx, id, patch) {
 /** Make sure the working document is a saved sketch; returns ids for a new render. */
 export async function prepareRender(ctx) {
   let id = ctx.doc.id;
-  if (!id || !(await ctx.ws.getSketch(id))) id = (await saveSketch(ctx)).id;
+  if (!id || !(await getSketch(ctx.ws, id))) id = (await saveSketch(ctx)).id;
   return { id: newId('r'), sketchId: id, sketchName: ctx.doc.name };
 }
 
@@ -298,7 +311,7 @@ export function describeRender(r) {
 export async function refreshList(ctx) {
   const v = ctx.wsView;
   try {
-    v.list = await ctx.ws.listSketches();
+    v.list = await listSketches(ctx.ws);
     const renders = await ctx.ws.listRenders();
     v.renderCount = new Map();
     for (const r of renders) v.renderCount.set(r.sketchId, (v.renderCount.get(r.sketchId) || 0) + 1);
@@ -350,18 +363,33 @@ function renderGrid(ctx, grid) {
   }
   if (!items.length) { grid.replaceChildren(h('p', { class: 'hint empty' }, 'Nothing matches that search.')); return; }
   grid.replaceChildren(...items.map((s) => {
-    const url = v.urls.get(s.id)?.url;
-    const n = v.renderCount.get(s.id) || 0;
-    return h('button', {
-      type: 'button', class: 'card' + (ctx.doc.id === s.id ? ' current' : ''), 'data-id': s.id,
-      'aria-label': `${s.name}, modified ${when(s.modified)}${n ? `, ${n} renders` : ''}`,
-      onclick: () => openDetail(ctx, s.id),
-    },
-    url ? h('img', { src: url, alt: '', loading: 'lazy' }) : h('span', { class: 'noimg' }),
-    h('span', { class: 'cname' }, s.name),
-    h('span', { class: 'cmeta' }, short(s.modified), n ? ` · ${n} render${n > 1 ? 's' : ''}` : ''),
-    tagsOf(s).length ? h('span', { class: 'ctags' }, tagsOf(s).map((t) => h('span', { class: 'tag' }, t))) : null);
+    // one card that cannot be drawn must not take the workspace (or the boot) down with it
+    try { return card(ctx, s); } catch (e) { return badCard(ctx, s, e); }
   }));
+}
+
+function card(ctx, s) {
+  const v = ctx.wsView;
+  const url = v.urls.get(s.id)?.url;
+  const n = v.renderCount.get(s.id) || 0;
+  return h('button', {
+    type: 'button', class: 'card' + (ctx.doc.id === s.id ? ' current' : ''), 'data-id': s.id,
+    'aria-label': `${s.name}, modified ${when(s.modified)}${n ? `, ${n} renders` : ''}`,
+    onclick: () => guard(ctx, () => openDetail(ctx, s.id)),
+  },
+  url ? h('img', { src: url, alt: '', loading: 'lazy' }) : h('span', { class: 'noimg' }),
+  h('span', { class: 'cname' }, s.name),
+  h('span', { class: 'cmeta' }, short(s.modified), n ? ` · ${n} render${n > 1 ? 's' : ''}` : ''),
+  tagsOf(s).length ? h('span', { class: 'ctags' }, tagsOf(s).map((t) => h('span', { class: 'tag' }, t))) : null);
+}
+
+/** Placeholder for a stored sketch that cannot be shown: say so, and let the user delete it. */
+function badCard(ctx, s, e) {
+  console.warn('Reciprocal studio: a stored sketch could not be shown.', e);
+  return h('div', { class: 'card bad', 'data-id': String(s?.id) },
+    h('span', { class: 'noimg' }),
+    h('span', { class: 'cname' }, 'Unreadable sketch'),
+    h('button', { type: 'button', class: 'danger', onclick: () => guard(ctx, () => deleteSketch(ctx, s?.id)) }, 'Delete'));
 }
 
 // ---- panel section -----------------------------------------------------------------------
@@ -417,7 +445,7 @@ export function workspaceSection(ctx) {
 }
 
 async function workspaceBlob(ctx, includeRenders) {
-  const sketches = await ctx.ws.listSketches();
+  const sketches = await listSketches(ctx.ws);
   const all = includeRenders ? await ctx.ws.listRenders() : [];
   const items = [];
   for (const s of sketches) {
@@ -433,7 +461,7 @@ async function workspaceBlob(ctx, includeRenders) {
 // ---- sketch detail ---------------------------------------------------------------------------
 
 async function openDetail(ctx, id) {
-  const rec = await guard(ctx, () => ctx.ws.getSketch(id));
+  const rec = await guard(ctx, () => getSketch(ctx.ws, id));
   if (!rec) return;
   const renders = (await guard(ctx, () => ctx.ws.listRenders(id))) || [];
   const urls = [];
@@ -464,32 +492,40 @@ async function openDetail(ctx, id) {
   const list = h('ul', { class: 'renders' });
   const fillRenders = (rs) => {
     list.replaceChildren(...rs.map((r) => {
-      const li = h('li', {},
-        r.thumb ? h('img', { src: url(r.thumb), alt: '' }) : h('span', { class: 'noimg' }),
-        h('div', { class: 'rinfo' },
-          h('span', {}, describeRender(r)),
-          h('span', { class: 'hint' }, `${when(r.created)} · ${mb(r.bytes || r.blob?.size || 0)} · engine ${engineText(r.render?.engine)}`),
-          h('div', { class: 'row wrap' },
-            h('button', { type: 'button', onclick: () => show(r) }, r.kind === 'video' ? 'Play' : 'View'),
-            saveButton(ctx, r.kind === 'video' ? 'Save video' : 'Save PNG', renderMedia(r).blob, renderMedia(r).file, status),
-            saveButton(ctx, 'Save bundle .zip', () => bundleBlob(r), bundleName(r), status),
-            h('button', {
-              type: 'button', title: 'Load the exact state this render was made from',
-              onclick: () => { dlg.close(); startNewDoc(ctx, r.state, `Loaded the state of a render of “${rec.name}”`); ctx.app.setTime(r.render?.time ?? 0); },
-            }, 'Use its state'),
-            h('button', {
-              type: 'button', class: 'danger',
-              onclick: () => guard(ctx, async () => {
-                const gone = await ctx.ws.deleteRender(r.id);
-                li.remove();
-                await refreshList(ctx);
-                ctx.toast('Render deleted.', {
-                  action: { label: 'Undo', fn: () => guard(ctx, async () => { await ctx.ws.putRender(gone); await refreshList(ctx); if (ctx.detailId === id) { dlg.close(); openDetail(ctx, id); } }) },
-                });
-              }),
-            }, 'Delete'))));
-      return li;
+      try { return renderItem(r); } catch (e) {
+        console.warn('Reciprocal studio: a stored render could not be shown.', e);
+        const li = h('li', {}, h('span', { class: 'noimg' }), h('div', { class: 'rinfo' }, h('span', {}, 'Unreadable render'),
+          h('div', { class: 'row wrap' }, h('button', { type: 'button', class: 'danger', onclick: () => guard(ctx, async () => { await ctx.ws.deleteRender(r?.id); li.remove(); await refreshList(ctx); }) }, 'Delete'))));
+        return li;
+      }
     }));
+  };
+  const renderItem = (r) => {
+    const li = h('li', {},
+      r.thumb ? h('img', { src: url(r.thumb), alt: '' }) : h('span', { class: 'noimg' }),
+      h('div', { class: 'rinfo' },
+        h('span', {}, describeRender(r)),
+        h('span', { class: 'hint' }, `${when(r.created)} · ${mb(r.bytes || r.blob?.size || 0)} · engine ${engineText(r.render?.engine)}`),
+        h('div', { class: 'row wrap' },
+          h('button', { type: 'button', onclick: () => show(r) }, r.kind === 'video' ? 'Play' : 'View'),
+          saveButton(ctx, r.kind === 'video' ? 'Save video' : 'Save PNG', renderMedia(r).blob, renderMedia(r).file, status),
+          saveButton(ctx, 'Save bundle .zip', () => bundleBlob(r), bundleName(r), status),
+          h('button', {
+            type: 'button', title: 'Load the exact state this render was made from',
+            onclick: () => { dlg.close(); startNewDoc(ctx, r.state, `Loaded the state of a render of “${rec.name}”`); ctx.app.setTime(r.render?.time ?? 0); },
+          }, 'Use its state'),
+          h('button', {
+            type: 'button', class: 'danger',
+            onclick: () => guard(ctx, async () => {
+              const gone = await ctx.ws.deleteRender(r.id);
+              li.remove();
+              await refreshList(ctx);
+              ctx.toast('Render deleted.', {
+                action: { label: 'Undo', fn: () => guard(ctx, async () => { await ctx.ws.putRender(gone); await refreshList(ctx); if (ctx.detailId === id) { dlg.close(); openDetail(ctx, id); } }) },
+              });
+            }),
+          }, 'Delete'))));
+    return li;
   };
   fillRenders(renders);
   const body = [
@@ -502,7 +538,7 @@ async function openDetail(ctx, id) {
     h('button', { type: 'button', class: 'primary', onclick: () => { dlg.close(); guard(ctx, () => openSketch(ctx, id)); } }, ctx.doc.id === id ? 'Reopen saved version' : 'Open'),
     h('button', { type: 'button', onclick: () => { dlg.close(); guard(ctx, () => duplicateSketch(ctx, id)); } }, 'Duplicate'),
     saveButton(ctx, 'Export .json', async () => {
-      const r = await ctx.ws.getSketch(id);
+      const r = await getSketch(ctx.ws, id);
       return new Blob([JSON.stringify(sketchDoc(r, r.state), null, 2)], { type: 'application/json' });
     }, `${slug(rec.name)}.json`, status),
     h('button', { type: 'button', class: 'danger', onclick: () => { dlg.close(); guard(ctx, () => deleteSketch(ctx, id)); } }, 'Delete'),
@@ -520,7 +556,7 @@ async function addImported(ctx, item, kind) {
   const ws = ctx.ws;
   const now = iso();
   let sid = item.sketch.id;
-  const existing = sid ? await ws.getSketch(sid) : null;
+  const existing = sid ? await getSketch(ws, sid) : null;
   let created = null;
   if (!((kind === 'png' || kind === 'bundle') && existing)) {
     let name = item.sketch.name || item.state.name || 'Untitled';
@@ -608,7 +644,7 @@ const strip = (r) => { const o = { ...r }; delete o.thumb; delete o.blob; return
 export function workspaceAPI(ctx) {
   return {
     status: () => ({ persistent: ctx.ws.persistent, reason: ctx.ws.reason, doc: { ...ctx.doc, savedJSON: undefined }, usage: ctx.wsView.usage }),
-    list: async () => (await ctx.ws.listSketches()).map(strip),
+    list: async () => (await listSketches(ctx.ws)).map(strip),
     renders: async (id) => (await ctx.ws.listRenders(id)).map(strip),
     save: async ({ asNew = false, name } = {}) => { if (name) ctx.doc.name = sketchMeta({ name }).name; return strip(await saveSketch(ctx, { asNew })); },
     open: async (id) => strip(await openSketch(ctx, id)),
@@ -616,7 +652,7 @@ export function workspaceAPI(ctx) {
     remove: async (id) => { const r = await deleteSketch(ctx, id); return { sketch: r.sketch?.id, renders: r.renders.length }; },
     update: async (id, patch) => strip(await updateRecord(ctx, id, patch)),
     import: async (name, base64) => importFiles(ctx, [{ name, bytes: unb64(base64) }]),
-    exportSketch: async (id) => { const r = await ctx.ws.getSketch(id); return b64(new TextEncoder().encode(JSON.stringify(sketchDoc(r, r.state)))); },
+    exportSketch: async (id) => { const r = await getSketch(ctx.ws, id); return b64(new TextEncoder().encode(JSON.stringify(sketchDoc(r, r.state)))); },
     exportRender: async (id) => { const r = await ctx.ws.getRender(id); return { file: r.file, media: b64(await blobBytes(r.blob)), bundle: b64(await blobBytes(await bundleBlob(r))) }; },
     exportWorkspace: async ({ includeRenders = false } = {}) => b64(await blobBytes(await workspaceBlob(ctx, includeRenders))),
   };

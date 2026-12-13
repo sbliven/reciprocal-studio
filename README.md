@@ -65,8 +65,14 @@ absolute paths, so it works from that sub-path as it is.
 
 **Content-Security-Policy.** The Pages build has a CSP `<meta>`:
 `default-src 'none'`, the inline script allowed by its sha256 hash only,
-inline styles, and `blob:`/`data:` for images, video, fonts and workers. The
-page loads nothing from the network, and an injected script could not run.
+inline styles, `blob:`/`data:` for images, `data:` for fonts and `blob:` for video. The
+page loads nothing from the network, and a script injected into the page itself
+does not run. The policy does not reach a `blob:` document opened in a new tab
+(for example a render's View, opened from its context menu): such a document
+gets no policy from this `<meta>`. The real barrier there is the media typing:
+an imported render's type comes from its bytes (PNG, WebM or MP4 only), and
+`renderMedia` gives every stored render a Blob typed from its kind, so a
+`blob:` URL from the app is always an image or a video, never HTML.
 The default build (`npm run build`) has no CSP, because a host such as
 claude.ai may inject scripts of its own into the page. The tests check that the
 hash matches and that no violation occurs.
@@ -371,7 +377,15 @@ page, and accept `.json` (sketch or bare state), `.png` with embedded state, or
   names are reduced to safe base names. Zips are unpacked only for the entry
   names a bundle or workspace can hold, and only after their declared sizes
   pass the limits in `ZIP_LIMITS` (`src/io/formats.js`: 16 MB per JSON file,
-  64 MB for `workspace.json`, 512 MB per media file, 768 MB in all).
+  64 MB for `workspace.json`, 512 MB per media file, 768 MB in all). A PNG
+  whose header declares more than 16384 px on either side (`MAX_PNG_SIDE`) is
+  refused before anything decodes it; an oversized thumbnail is dropped and
+  made again.
+- Sketch records read back from browser storage are not trusted either (an
+  older build, or storage edited by hand): their name, notes, tags and dates
+  are rebuilt with `sketchMeta` before display, and a card or render that still
+  cannot be drawn is shown as an "Unreadable" placeholder with a Delete button
+  instead of stopping the workspace.
 - Merging is by id and never overwrites. An id that already exists is
   imported under a new id with " (copy)" added to the name.
 - A PNG or bundle whose sketch already exists is attached to that sketch as a
@@ -492,11 +506,11 @@ projection it changes the wavelength per channel at a fixed detector distance.
 ## Verification
 
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
-full run: **55/55 checks passed** (43 original, 12 security), with no console
-errors. The same 55/55 pass against the CSP build (`npm run build:pages`), with
+full run: **57/57 checks passed** (43 original, 14 security), with no console
+errors. The same 57/57 pass against the CSP build (`npm run build:pages`), with
 no CSP violations.
 
-- **Build:** one self-contained file of 227 KiB, with no external scripts.
+- **Build:** one self-contained file of 229 KiB, with no external scripts.
 - **Sweep:** 8 presets × 4 colour modes × 4 projections = 128 combinations.
   All compile and render non-blank; the lowest luminance std is 5.9.
 - **Physics** (GPU readback compared with exact answers and with the CPU reference):
@@ -534,7 +548,10 @@ no CSP violations.
   - Malformed states from every entry path are sanitised and survive a reload;
     a draft that cannot be opened is set aside and preset 1 loads with a notice.
   - `__proto__` / `constructor` payloads do not pollute `Object.prototype`.
-  - A 64 MB zip bomb and 3 × 300 MB declared entries fail in under 0.1 s.
+  - A 64 MB zip bomb and 3 × 300 MB declared entries fail quickly; a 2 kB PNG
+    declaring 100000 × 100000 px is refused from its header.
+  - A stored sketch whose name, tags and dates are objects boots, shows as
+    "Untitled" and can be deleted.
   - n = 27 is clamped to 18; n = 17 finishes in about 1 s and stays 17-fold symmetric.
   - `tools/render.mjs` rejects non-numeric flags and clamps sizes, fps, frames
     and samples.

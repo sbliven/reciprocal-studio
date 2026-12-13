@@ -1,8 +1,8 @@
 // Security regression checks (review of v1):
 //   1. imported media: the Blob type comes from the bytes (PNG / WebM / MP4), never from the file
-//   2. malformed states are sanitised on every entry path; boot never bricks
+//   2. malformed states are sanitised on every entry path; boot never bricks, also with odd stored sketch records
 //   3. __proto__ payloads do not pollute Object.prototype
-//   4. zips: only expected entries, size limits checked before anything is unpacked
+//   4. zips: only expected entries, size limits checked before anything is unpacked; PNGs over 16384 px refused from the header
 //   5. quasicrystal enumeration is bounded whatever n and M are
 //   6. tools/render.mjs rejects or clamps bad numbers
 //   7. the CSP build (npm run build:pages): hash matches, no violations
@@ -14,8 +14,8 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { zipSync, unzipSync, strToU8 } from 'fflate';
-import { addITXt } from '../src/io/png.js';
+import { zipSync, unzipSync, strToU8, zlibSync } from 'fflate';
+import { addITXt, crc32 } from '../src/io/png.js';
 import { parseImport, renderBundle } from '../src/io/formats.js';
 import { presetState } from '../src/presets/presets.js';
 import { enumeratePeaks } from '../src/physics/quasi.js';
@@ -26,6 +26,19 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const timeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer within ${ms} ms`)), ms))]);
 const WEBM = [0x1a, 0x45, 0xdf, 0xa3]; // EBML magic
 const MEDIA_TYPES = ['image/png', 'video/webm', 'video/mp4'];
+
+/** A 1×1 PNG whose header declares width × height (the pixel data stays one pixel). */
+function tinyPNG(width, height) {
+  const chunk = (type, data) => {
+    const c = Buffer.alloc(12 + data.length);
+    c.writeUInt32BE(data.length, 0); c.write(type, 4, 'latin1'); Buffer.from(data).copy(c, 8);
+    c.writeUInt32BE(crc32(c, 4, 8 + data.length), 8 + data.length);
+    return c;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlibSync(new Uint8Array([0, 200, 100, 50, 255]))), chunk('IEND', [])]));
+}
 
 /** Declare every entry of a stored zip as deflated to `size` bytes (central directory only; data untouched). */
 function declareSize(zip, size) {
@@ -226,6 +239,36 @@ export async function securityChecks({ browser, check, results, root, distFile }
       check('security 2: boot never bricks — a draft that cannot be opened is set aside (kept under its own key), preset 1 loads with a notice, the next boot is normal',
         fb.state.name === presetState(0).name && /could not be opened/.test(fb.problem || '') && drafts.some(([id, z]) => id.startsWith('aside-') && z === 'bigint') &&
         !drafts.some(([id]) => id === 'draft') && !again.problem && again.panel === 7 && sel === '4096', out.bootFallback);
+
+      // a sketch record in browser storage whose metadata is not text (an older build, or edited by hand) used to make
+      // every boot fail ("Cannot convert object to primitive value") while drawing the workspace grid
+      const odd = { toString: 1 };
+      await idbPut(page, 'sketches', {
+        id: 's_oddmeta001', name: odd, notes: odd, tags: [odd, 'ok'], created: odd, modified: odd, schemaVersion: odd, engine: { version: odd }, state: clone(base), thumb: 'not a blob',
+      });
+      await idbPut(page, 'renders', {
+        id: 'r_oddmeta001', sketchId: 's_oddmeta001', created: odd, kind: 'still', mime: 'image/png', file: odd, blobText: 'x', blobType: 'image/png', thumb: 'no', bytes: odd, state: clone(base), render: { width: odd, engine: { version: odd } },
+      });
+      const W2 = (fn, arg) => page.evaluate(fn, arg);
+      await W2(() => localStorage.setItem('reciprocal-studio/lastSketch', '"s_oddmeta001"'));
+      await page.reload();
+      await ready(page, 30000);
+      const oddBoot = await probe(page);
+      const cardText = await W2(() => document.querySelector('.cards [data-id="s_oddmeta001"]')?.textContent ?? null);
+      let detail = null;
+      if (cardText !== null) {
+        await page.click('.cards [data-id="s_oddmeta001"]');
+        await page.waitForSelector('#overlay h2', { timeout: 5000 }).catch(() => {});
+        detail = await W2(() => ({ title: document.querySelector('#overlay h2')?.textContent, renders: [...document.querySelectorAll('#overlay ul.renders li')].map((li) => li.textContent.slice(0, 60)) }));
+        await page.click('#overlay .row.end button.danger:has-text("Delete")', { timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(300);
+      }
+      const listed = (await W2(() => window.reciprocal.workspace.list())).map((r) => r.id);
+      const leftRenders = (await W2(() => window.reciprocal.workspace.renders())).filter((r) => r.sketchId === 's_oddmeta001').length;
+      out.oddRecord = { boot: { name: oddBoot.state.name, problem: oddBoot.problem, err: oddBoot.err, panel: oddBoot.panel }, cardText, detail, deleted: !listed.includes('s_oddmeta001'), leftRenders };
+      check('security 2: a stored sketch whose name, tags and dates are not text does not break boot; its card and detail show sanitised text, and it can be deleted',
+        !oddBoot.err && oddBoot.panel === 7 && typeof cardText === 'string' && /Untitled/.test(cardText) && detail?.title === 'Untitled' && detail.renders.length === 1 &&
+        out.oddRecord.deleted && leftRenders === 0, out.oddRecord);
     }
     // hot-reload data from a host: sanitised; unreadable → preset 1 with a notice
     {
@@ -278,6 +321,22 @@ export async function securityChecks({ browser, check, results, root, distFile }
       check('security 4: oversized zips are rejected quickly with a clear message (64 MB state.json from a 64 kB zip; 3 × 300 MB declared entries)',
         z1.sketches === 0 && /state\.json unpacks to 64 MB; the limit is 16 MB/.test(z1.errors[0] || '') && z1.ms < 2000 &&
         z2.sketches === 0 && /unpacks to more than 768 MB/.test(z2.errors[0] || '') && z2.ms < 2000 && /limit/.test(nodeErr || '') && nodeMs < 2000, out.zip);
+
+      // PNG dimensions: a few-hundred-byte PNG that declares 100000 × 100000 px is refused from its header, before any decode
+      const stamp = JSON.stringify({ format: 'reciprocal-png', schemaVersion: 2, render: { kind: 'still' }, state: base });
+      const huge = addITXt(tinyPNG(100000, 100000), 'reciprocal-state', stamp);
+      const fine = addITXt(tinyPNG(16384, 1), 'reciprocal-state', stamp);
+      const hugeBundle = zipSync({ 'x.png': huge, 'state.json': json(base), 'render.json': json({ kind: 'still', file: 'x.png' }) });
+      const hugeThumb = zipSync({ 'x.png': tinyPNG(1, 1), 'thumb.png': tinyPNG(1, 100000), 'state.json': json(base), 'render.json': json({ kind: 'still', file: 'x.png' }) });
+      const g1 = await timed('huge.png', huge);
+      const g2 = await timed('huge.zip', hugeBundle);
+      let nodePng = null; try { parseImport('huge.png', huge); } catch (e) { nodePng = e.message; }
+      const fineOK = parseImport('fine.png', fine).items.length === 1;
+      const thumbDropped = parseImport('thumb.zip', hugeThumb).items[0].renders[0].thumb === null;
+      out.pngSize = { bytes: huge.length, png: g1, bundle: g2, node: nodePng, fineAt16384: fineOK, oversizedThumbDropped: thumbDropped };
+      const said = (m) => /100000 × 100000 px; the limit is 16384 px on each side/.test(m || '');
+      check('security 4: a PNG declaring 100000 × 100000 px (as a .png import or a render in a .zip) is refused from its header with a clear message; an oversized thumbnail is dropped',
+        g1.sketches === 0 && said(g1.errors[0]) && g1.ms < 2000 && g2.sketches === 0 && said(g2.errors[0]) && said(nodePng) && fineOK && thumbDropped, out.pngSize);
     }
 
     // ---- 5. quasicrystal enumeration bound -------------------------------------------------------------------------------

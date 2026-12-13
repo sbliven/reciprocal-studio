@@ -25,6 +25,10 @@ function friendly(e) {
   return e instanceof Error ? e : new Error(String(e));
 }
 
+// Newest first. Records are sorted before anything checks them, so a non-string date must not throw.
+const stamp = (r, k) => (typeof r?.[k] === 'string' ? r[k] : '');
+const newest = (k) => (x, y) => stamp(y, k).localeCompare(stamp(x, k));
+
 const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(friendly(r.error)); });
 
 class IDBWorkspace {
@@ -40,7 +44,7 @@ class IDBWorkspace {
     await done;
     return out;
   }
-  listSketches() { return this.run('sketches', 'readonly', (s) => req(s.getAll())).then((a) => a.sort((x, y) => (y.modified || '').localeCompare(x.modified || ''))); }
+  listSketches() { return this.run('sketches', 'readonly', (s) => req(s.getAll())).then((a) => a.sort(newest('modified'))); }
   getSketch(id) { return this.run('sketches', 'readonly', (s) => req(s.get(id))); }
   putSketch(rec) { return this.run('sketches', 'readwrite', (s) => req(s.put(rec))).then(() => rec); }
   async deleteSketch(id) {
@@ -55,7 +59,7 @@ class IDBWorkspace {
   restore({ sketch, renders = [] }) {
     return this.run(['sketches', 'renders'], 'readwrite', (s, r) => { if (sketch) s.put(sketch); for (const x of renders) r.put(x); });
   }
-  listRenders(sketchId) { return this.run('renders', 'readonly', (r) => req(sketchId ? r.index('sketchId').getAll(sketchId) : r.getAll())).then((a) => a.sort((x, y) => (y.created || '').localeCompare(x.created || ''))); }
+  listRenders(sketchId) { return this.run('renders', 'readonly', (r) => req(sketchId ? r.index('sketchId').getAll(sketchId) : r.getAll())).then((a) => a.sort(newest('created'))); }
   getRender(id) { return this.run('renders', 'readonly', (r) => req(r.get(id))); }
   putRender(rec) { return this.run('renders', 'readwrite', (r) => req(r.put(rec))).then(() => rec); }
   async deleteRender(id) { return this.run('renders', 'readwrite', async (r) => { const rec = await req(r.get(id)); r.delete(id); return rec; }); }
@@ -69,7 +73,7 @@ class IDBWorkspace {
 
 class MemoryWorkspace {
   constructor(reason) { this.persistent = false; this.reason = reason; this.s = new Map(); this.r = new Map(); this.d = null; }
-  async listSketches() { return [...this.s.values()].sort((x, y) => (y.modified || '').localeCompare(x.modified || '')); }
+  async listSketches() { return [...this.s.values()].sort(newest('modified')); }
   async getSketch(id) { return this.s.get(id); }
   async putSketch(rec) { this.s.set(rec.id, rec); return rec; }
   async deleteSketch(id) {
@@ -80,7 +84,7 @@ class MemoryWorkspace {
     return { sketch, renders };
   }
   async restore({ sketch, renders = [] }) { if (sketch) this.s.set(sketch.id, sketch); renders.forEach((x) => this.r.set(x.id, x)); }
-  async listRenders(sketchId) { return [...this.r.values()].filter((x) => !sketchId || x.sketchId === sketchId).sort((x, y) => (y.created || '').localeCompare(x.created || '')); }
+  async listRenders(sketchId) { return [...this.r.values()].filter((x) => !sketchId || x.sketchId === sketchId).sort(newest('created')); }
   async getRender(id) { return this.r.get(id); }
   async putRender(rec) { this.r.set(rec.id, rec); return rec; }
   async deleteRender(id) { const rec = this.r.get(id); this.r.delete(id); return rec; }

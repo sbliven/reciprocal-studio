@@ -46,7 +46,7 @@ const banner = await notices();
 // The policy for --csp: nothing loads from the network; only the inline script runs.
 const policy = (scriptHash) => [
   "default-src 'none'", `script-src '${scriptHash}'`, "style-src 'unsafe-inline'", 'img-src blob: data:', 'media-src blob:',
-  'font-src data:', 'connect-src blob: data:', 'worker-src blob:', "base-uri 'none'", "form-action 'none'",
+  'font-src data:', "base-uri 'none'", "form-action 'none'",
 ].join('; ');
 
 const jsOpts = {

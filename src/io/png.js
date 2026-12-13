@@ -83,7 +83,9 @@ export function readText(png, keyword) {
   return null;
 }
 
+/** Width and height from the IHDR chunk (no pixels are decoded), or null if the header is missing or truncated. */
 export function pngSize(png) {
   const ihdr = chunks(png)[0];
+  if (!ihdr || ihdr.type !== 'IHDR' || ihdr.length < 8 || ihdr.dataStart + 8 > png.length) return null;
   return { width: u32(png, ihdr.dataStart), height: u32(png, ihdr.dataStart + 4) };
 }
