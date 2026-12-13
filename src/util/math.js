@@ -109,6 +109,6 @@ export function hexToRgb(hex) {
 }
 
 export function rgbToHex(c) {
-  const t = (x) => Math.round(clamp(x, 0, 1) * 255).toString(16).padStart(2, '0');
-  return '#' + t(c[0]) + t(c[1]) + t(c[2]);
+  const t = (x) => Math.round(clamp(Number(x) || 0, 0, 1) * 255).toString(16).padStart(2, '0');
+  return Array.isArray(c) ? '#' + t(c[0]) + t(c[1]) + t(c[2]) : '#000000';
 }

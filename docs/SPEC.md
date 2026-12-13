@@ -1,6 +1,6 @@
 # Reciprocal studio — v1 build spec
 
-An interactive diffraction-art instrument. Read `PLAN.md` for the artistic
+An interactive diffraction-art instrument. Read [`PLAN.md`](PLAN.md) for the artistic
 intent. This file is the technical contract for v1.
 
 ## Goals, in priority order
@@ -13,7 +13,7 @@ intent. This file is the technical contract for v1.
    schema; shader is assembled from module GLSL snippets.
 3. **Pleasant to play with.** Drag, scrub, animate, morph, export.
 
-## Deliverables (all under `/home/user/reciprocal`)
+## Deliverables (all in the repository root)
 
 - `src/` — ES modules (no framework). Suggested layout:
   - `src/main.js` (boot), `src/state.js` (schema, defaults, get/set by path,

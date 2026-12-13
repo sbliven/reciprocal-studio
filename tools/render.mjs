@@ -13,6 +13,7 @@
 // Options: --preset <id|name|index>  --out <dir>  --size <long side px>  --width/--height
 //          --fps <n>  --frames <n>  --samples <n>  --still  --time <s>  --no-mp4  --crf <n>
 //          --start <i> --count <n> (partial frame range, for splitting long renders)
+//          --dry-run (print the settings as JSON and exit without rendering)
 // Headless WebGL runs on SwiftShader (CPU) here: it is slow. Keep sizes modest when testing.
 
 import { createRequire } from 'node:module';
@@ -31,7 +32,7 @@ function parseArgs(argv) {
     const k = argv[i];
     if (!k.startsWith('--')) { a._.push(k); continue; }
     const key = k.slice(2);
-    if (['still', 'no-mp4', 'mp4', 'help'].includes(key)) { a[key] = true; continue; }
+    if (['still', 'no-mp4', 'mp4', 'help', 'dry-run'].includes(key)) { a[key] = true; continue; }
     a[key] = argv[++i];
   }
   return a;
@@ -39,10 +40,24 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 if (args.help || (!args.preset && !args._.length && !args.state)) {
-  console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 17).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+  console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   process.exit(args.help ? 0 : 1);
 }
-const num = (v, d) => (v === undefined ? d : Number(v));
+
+// Numbers: a flag must be a number (else exit with a message); values from the source file
+// fall back to the default when they are not. Both are clamped to these ranges.
+const RANGES = { size: [2, 8192], width: [2, 8192], height: [2, 8192], fps: [1, 120], frames: [1, 100000], samples: [1, 4096], time: [-1e6, 1e6], start: [0, 100000], count: [1, 100000], crf: [0, 51] };
+for (const k of Object.keys(RANGES)) {
+  if (args[k] !== undefined && !Number.isFinite(Number(args[k]))) { console.error(`--${k} must be a number, not "${args[k]}".`); process.exit(1); }
+}
+const fromFile = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+/** Flag > value from the file > default, converted to a number and clamped to RANGES[key]. */
+function num(key, fileValue, d) {
+  const v = args[key] !== undefined ? Number(args[key]) : fromFile(fileValue) ?? Number(d);
+  const [lo, hi] = RANGES[key];
+  const x = Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
+  return key === 'time' ? x : Math.round(x);
+}
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const slug = (s) => String(s || 'reciprocal').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'reciprocal';
 
@@ -72,7 +87,8 @@ try {
     const state = await page.evaluate((id) => window.reciprocal.presetState(id), p);
     src = { kind: 'preset', state, render: null, name: state.name, file: null };
   }
-  const state = src.state;
+  // The same sanitiser as every other entry path (setState normalises), run by the page's own code.
+  const state = await page.evaluate((s) => { window.reciprocal.setState(s, { record: false }); return window.reciprocal.getState(); }, src.state);
   const prev = src.render || {};
   const engine = await page.evaluate(() => window.reciprocal.engine);
   const loop = Math.max(state.motion.loop, 1e-3);
@@ -80,17 +96,23 @@ try {
 
   // ---- settings: explicit flags > the source's render settings > the sketch's output settings ----
   const o = still ? state.output.still : state.output.video;
-  const aspect = prev.width && prev.height ? prev.width / prev.height : 1;
-  const long = num(args.size, Math.max(prev.width || 0, prev.height || 0) || o.size);
-  let width = num(args.width, aspect >= 1 ? long : long * aspect);
-  let height = num(args.height, aspect >= 1 ? long / aspect : long);
-  if (!still) { width = even(width); height = even(height); } else { width = Math.round(width); height = Math.round(height); }
-  const samples = num(args.samples, Math.max(32, 2 * (prev.samples || o.samples || 8)));
-  const fps = num(args.fps, prev.fps || state.output.video.fps);
-  const frames = still ? 1 : num(args.frames, Math.max(1, Math.round(fps * loop)));
-  const time = num(args.time, still ? prev.time ?? 0 : 0);
-  const start = num(args.start, 0);
-  const count = Math.min(frames - start, num(args.count, frames));
+  const pw = fromFile(prev.width), ph = fromFile(prev.height);
+  const aspect = pw > 0 && ph > 0 ? pw / ph : 1;
+  const long = num('size', Math.max(pw || 0, ph || 0) || undefined, o.size);
+  let width = num('width', undefined, aspect >= 1 ? long : long * aspect);
+  let height = num('height', undefined, aspect >= 1 ? long / aspect : long);
+  if (!still) { width = even(width); height = even(height); }
+  const samples = num('samples', undefined, Math.max(32, 2 * (fromFile(prev.samples) || o.samples || 8)));
+  const fps = num('fps', prev.fps, state.output.video.fps);
+  const frames = still ? 1 : num('frames', undefined, Math.max(1, Math.round(fps * loop)));
+  const time = num('time', still ? prev.time : undefined, 0);
+  const start = Math.min(num('start', undefined, 0), frames - 1);
+  const count = Math.min(frames - start, num('count', undefined, frames));
+  if (args['dry-run']) {
+    console.log(JSON.stringify({ kind: src.kind, still, width, height, samples, fps, frames, time, start, count, loop, state }));
+    await browser.close();
+    process.exit(0);
+  }
   const name = slug(prev.sketchName || src.name || state.name);
   const out = resolve(args.out || join('out', `${name}-${still ? 'still' : 'loop'}-${width}x${height}`));
   mkdirSync(join(out, still ? '.' : 'frames'), { recursive: true });
@@ -115,7 +137,7 @@ try {
   if (errors.length) { console.error('page errors:', errors); code = 2; }
 
   // ---- MP4 -----------------------------------------------------------------------------------
-  const crf = num(args.crf, 16);
+  const crf = num('crf', undefined, 16);
   let mp4 = null;
   if (!still && !args['no-mp4'] && start === 0 && count === frames) {
     mp4 = join(out, `${name}.mp4`);

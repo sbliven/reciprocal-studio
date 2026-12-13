@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "build:pages": "node build.mjs --csp",
     "dev": "node build.mjs --watch",
     "test": "node build.mjs && node tests/run.mjs",
     "test:ci": "node tests/run.mjs --no-shots",

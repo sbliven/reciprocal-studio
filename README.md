@@ -15,10 +15,11 @@ network requests, so you can open it straight from disk.
 ```sh
 npm install            # esbuild, fflate, webm-muxer, the Instrument Sans font files
 npm run build          # → dist/index.html (one file: JS, CSS and fonts inlined)
+npm run build:pages    # the same, plus a Content-Security-Policy <meta> (the GitHub Pages build)
 npm run dev            # rebuild on change
 npm test               # build + headless checks (Playwright/Chromium) → tests/results.json, shots/
-npm run test:ci        # the CI checks: the existing dist/, no screenshots (run npm run build first)
-node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, timings, shots
+npm run test:ci        # the CI checks: the existing dist/, no screenshots (run a build first)
+node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, timings, shots
 node tools/render.mjs --preset decagonal --size 1080 --fps 30 --samples 32   # offline renderer
 ```
 
@@ -28,6 +29,11 @@ Open `dist/index.html` in a browser with WebGL2. It boots in this order:
 2. Otherwise the autosaved draft.
 3. Otherwise the last-open sketch.
 4. Otherwise preset 1, which starts playing unless the system asks for reduced motion.
+
+If the document from steps 1–3 cannot be opened, boot does not stop there: a
+draft is set aside under its own key in IndexedDB (`drafts/aside-<date>`, not
+deleted), the last-open sketch stays in the workspace but is no longer opened
+at boot, preset 1 loads, and the Workspace panel says what happened.
 
 **Controls**
 
@@ -47,7 +53,7 @@ Open `dist/index.html` in a browser with WebGL2. It boots in this order:
 
 `.github/workflows/pages.yml` runs on every pull request and every push to
 `main`. It runs `npm ci`, installs ffmpeg and Playwright's Chromium, builds
-`dist/index.html` and runs `npm run test:ci`. If a check fails,
+`dist/index.html` with `npm run build:pages` and runs `npm run test:ci` on it. If a check fails,
 `tests/results.json` is uploaded as an artifact. Playwright is installed in
 the workflow only, at the version in `PLAYWRIGHT_VERSION`; keep that in step
 with your local Playwright.
@@ -56,6 +62,14 @@ On a push to `main`, or a manual run on `main` (Actions → CI and Pages → Run
 workflow), the tested `dist/` is then deployed to GitHub Pages:
 <https://sbliven.github.io/reciprocal-studio/>. The page is one file with no
 absolute paths, so it works from that sub-path as it is.
+
+**Content-Security-Policy.** The Pages build has a CSP `<meta>`:
+`default-src 'none'`, the inline script allowed by its sha256 hash only,
+inline styles, and `blob:`/`data:` for images, video, fonts and workers. The
+page loads nothing from the network, and an injected script could not run.
+The default build (`npm run build`) has no CSP, because a host such as
+claude.ai may inject scripts of its own into the page. The tests check that the
+hash matches and that no violation occurs.
 
 **One-time setup.** The repository owner must set Settings → Pages → Build and
 deployment → Source to **GitHub Actions**. The workflow's `GITHUB_TOKEN` cannot
@@ -92,6 +106,7 @@ build.mjs                  esbuild bundle → dist/index.html; build stamp (vers
 src/main.js                boot: workspace + draft, store, app, UI, keyboard, window.reciprocal
 src/app.js                 App: store, renderer, clock, draw loop, public API
 src/state.js               state schema v2, migrations, defaults, normalise, LFO/morph evaluation, undo Store
+src/state-sanitize.js      rebuilds any incoming state from the schemas (types, ranges, lengths, oscillators)
 src/build-info.js          engine build stamp (injected at build time)
 src/modules/registry.js    module interface (projection / structure / colour)
 src/modules/index.js       the one place modules are registered
@@ -113,7 +128,9 @@ src/presets/presets.js     8 presets
 src/ui/*                   panel (generated from schemas), controls, inset, viewport, transport,
                            workspace browser, export, dialogs, files (downloads / picker)
 tools/render.mjs           offline renderer (Playwright + ffmpeg)
-tests/run.mjs, tests/amendment.mjs, tests/fixtures/state-v1.json
+tests/run.mjs, tests/amendment.mjs, tests/security.mjs, tests/fixtures/state-v1.json
+docs/PLAN.md, docs/SPEC.md the original plan and v1 spec
+THIRD_PARTY_NOTICES.md     licences of the bundled fflate, webm-muxer and Instrument Sans
 ```
 
 ### Per-pixel pipeline (one sample)
@@ -273,7 +290,25 @@ Integer cycles make every oscillator periodic in L, so every loop closes.
 
 - `STATE_VERSION` and `MIGRATIONS` live in `src/state.js`. `MIGRATIONS[v]`
   turns a version-v object into version v+1, and `normalizeState()` runs them
-  in order before merging over the defaults.
+  in order before the sanitiser fills in the defaults.
+
+**Sanitising.** Every state that enters the app (imports, the paste dialog,
+drafts, hot-reload data, workspace records, `setState`, morph snapshots) goes
+through `normalizeState()`, which rebuilds it from the schemas in
+`src/state-sanitize.js`:
+
+- only known keys are kept, so `__proto__` and other unknown keys are dropped;
+- numbers are coerced, non-finite values fall back to the default, and values
+  are clamped to the parameter's range (a schema can widen it with `limits`)
+  and rounded where the schema says `integer`;
+- selects must be one of their options, colours are three numbers in [0, 1],
+  names are at most 120 characters, components ≤ 3 and motif elements ≤ 16;
+- an oscillator must point at an existing animatable number, with a finite
+  amplitude and phase, whole cycles in 0–16 and a known wave;
+- export settings must be one of the values the Export panel offers.
+
+Module parameters are checked against the module's own schema, so a new module
+is validated without further work.
 - v1 → v2 added `seed` and `output`.
 - To add v3: bump `STATE_VERSION`, add `MIGRATIONS[2]`, and keep
   `tests/fixtures/state-v1.json` loading. The test renders the fixture and
@@ -330,6 +365,13 @@ All deletes are undone from an in-page toast; the page never uses `confirm()`.
 page, and accept `.json` (sketch or bare state), `.png` with embedded state, or
 `.zip` (a render bundle or a workspace).
 
+- Imported files are not trusted. States are sanitised (see above), metadata
+  is rebuilt field by field, and a render's media type comes from its bytes
+  (PNG, WebM or MP4; anything else is rejected), never from the file. File
+  names are reduced to safe base names. Zips are unpacked only for the entry
+  names a bundle or workspace can hold, and only after their declared sizes
+  pass the limits in `ZIP_LIMITS` (`src/io/formats.js`: 16 MB per JSON file,
+  64 MB for `workspace.json`, 512 MB per media file, 768 MB in all).
 - Merging is by id and never overwrites. An id that already exists is
   imported under a new id with " (copy)" added to the name.
 - A PNG or bundle whose sketch already exists is attached to that sketch as a
@@ -408,7 +450,11 @@ x = 2π|q|·size:
 **Quasicrystals (approximation).**
 
 - Peaks come from cut-and-project: k∥ = Σ nᵢ eᵢ, k⊥ = Σ nᵢ e_{s·i}, for
-  |nᵢ| ≤ M, n ≤ 18, with at most 2·10⁶ index combinations.
+  |nᵢ| ≤ M, n ≤ 18, with at most 2·10⁶ index combinations. `enumeratePeaks`
+  enforces this itself, whatever n and M it is given: M is lowered until the
+  count fits. For odd n ≥ 15 even M = 1 does not fit (3ⁿ combinations), so it
+  keeps the combinations with the fewest non-zero indices that fit; that set is
+  invariant under a 2π/n rotation, so the pattern keeps its n-fold symmetry.
 - Weights are exp(−w²|k⊥|²). The top K (≤ 512) peaks with |q| < qmax are kept.
 - Each peak is drawn as a Gaussian of width σ, giving the lattice amplitude
   sqrt(Σ w_p e^{−|q−k_p|²/2σ²}) with zero phase. Real quasicrystal amplitudes
@@ -416,7 +462,7 @@ x = 2π|q|·size:
 - Peaks are binned into a grid texture, with a 4σ cutoff and at most 256
   peaks per cell.
 - The perpendicular multiplier s is 2 for n = 5, **3 for n = 10**, 3 for
-  n = 8 and 5 for n = 12. The spec suggested s = 2 for n = 10. I checked
+  n = 8 and 5 for n = 12. The spec ([docs/SPEC.md](docs/SPEC.md)) suggested s = 2 for n = 10. I checked
   numerically that s = 2 gives 2449 inconsistent duplicate peaks and breaks the
   10-fold symmetry, while s = 3 gives none.
 
@@ -446,9 +492,11 @@ projection it changes the wavelength per channel at a fixed detector distance.
 ## Verification
 
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
-full run: **43/43 checks passed**, with no console errors.
+full run: **55/55 checks passed** (43 original, 12 security), with no console
+errors. The same 55/55 pass against the CSP build (`npm run build:pages`), with
+no CSP violations.
 
-- **Build:** one self-contained file of 218 KiB, with no external scripts.
+- **Build:** one self-contained file of 227 KiB, with no external scripts.
 - **Sweep:** 8 presets × 4 colour modes × 4 projections = 128 combinations.
   All compile and render non-blank; the lowest luminance std is 5.9.
 - **Physics** (GPU readback compared with exact answers and with the CPU reference):
@@ -480,6 +528,17 @@ full run: **43/43 checks passed**, with no console errors.
   - `tools/render.mjs` from `.json`, `.zip` and `.png`: its PNG frames are
     pixel-identical (max difference 0) to the page at t = i·L/F, and its MP4 is
     h264 yuv420p with the right frame count.
+- **Security** (`tests/security.mjs`, one check per review finding):
+  - Render media are typed from their bytes; HTML posing as a still is
+    rejected, and a legacy `text/html` record is served as `image/png`.
+  - Malformed states from every entry path are sanitised and survive a reload;
+    a draft that cannot be opened is set aside and preset 1 loads with a notice.
+  - `__proto__` / `constructor` payloads do not pollute `Object.prototype`.
+  - A 64 MB zip bomb and 3 × 300 MB declared entries fail in under 0.1 s.
+  - n = 27 is clamped to 18; n = 17 finishes in about 1 s and stays 17-fold symmetric.
+  - `tools/render.mjs` rejects non-numeric flags and clamps sizes, fps, frames
+    and samples.
+  - The CSP hash matches the inline script.
 - **Timings:** these are from SwiftShader, which is software WebGL on 4 CPU
   cores; a GPU would be much faster.
   - One sample pass: 3–4 ms at 256², 11–21 ms at 512².
@@ -511,3 +570,12 @@ full run: **43/43 checks passed**, with no console errors.
   WebM export there reports that clearly instead of falling back; MP4 would
   need an MP4 muxer. Use `tools/render.mjs` for an exact file. This is
   untested here: only headless Chromium was available.
+
+## Licences
+
+Reciprocal studio is under the BSD 3-Clause licence (`LICENSE`).
+`dist/index.html` bundles fflate and webm-muxer (MIT) and the Instrument Sans
+font (SIL Open Font License 1.1). Their licence texts are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the build keeps their
+copyright lines and the MIT notice at the top of the inline script, and the
+font notice at the top of the inline stylesheet.

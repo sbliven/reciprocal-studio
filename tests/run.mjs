@@ -2,7 +2,8 @@
 //   node tests/run.mjs            all checks + screenshots into shots/
 //   node tests/run.mjs --no-shots  skip screenshots
 //   node tests/run.mjs --only=amendment,physics   run selected sections
-//     (sweep, physics, loops, amendment, timings, shots)
+//     (sweep, physics, loops, amendment, security, timings, shots)
+// Run it against either build: npm run build (default) or npm run build:pages (with CSP).
 // Writes tests/results.json. Exit code 1 if any check fails.
 
 import { createRequire } from 'node:module';
@@ -10,6 +11,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { amendmentChecks } from './amendment.mjs';
+import { securityChecks } from './security.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -47,6 +49,10 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, dev
 const consoleErrors = [];
 page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 400)); });
 page.on('pageerror', (e) => consoleErrors.push('pageerror: ' + String(e).slice(0, 400)));
+await page.addInitScript(() => {
+  window.__csp = [];
+  document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(`${e.violatedDirective} ${e.blockedURI}`));
+});
 await page.goto(pathToFileURL(distFile).href);
 await page.waitForFunction(() => window.reciprocal && window.reciprocal.info().samples > 0, null, { timeout: 60000 });
 
@@ -322,6 +328,9 @@ if (run('loops')) {
 // ---- 5. Amendment A: migrations, statelessness, IO formats, workspace, video, offline renderer
 if (run('amendment')) await amendmentChecks({ browser, page, check, results, root, distFile });
 
+// ---- 5b. security review regressions (imports, sanitiser, boot fallback, zips, CSP) ------------
+if (run('security')) await securityChecks({ browser, check, results, root, distFile });
+
 // ---- 6. timings (software rendering!) -----------------------------------------------
 if (run('timings')) {
   const t = await page.evaluate(() => {
@@ -377,7 +386,8 @@ if (doShots && run('shots')) {
   console.log(`screenshots: ${results.shots.length} files in shots/ (reduced motion: ${reduced})`);
 }
 
-check('no console errors during the whole run', consoleErrors.length === 0, { errors: consoleErrors.slice(0, 5) });
+const csp = await page.evaluate(() => window.__csp);
+check('no console errors (and no CSP violations) during the whole run', consoleErrors.length === 0 && csp.length === 0, { errors: consoleErrors.slice(0, 5), cspViolations: csp.slice(0, 5) });
 await browser.close();
 writeFileSync(path.join(root, only ? 'tests/results-partial.json' : 'tests/results.json'), JSON.stringify(results, null, 1));
 console.log(`\n${results.checks.length - failed}/${results.checks.length} checks passed`);

@@ -11,7 +11,7 @@ export default {
   id: 'ewald',
   label: 'Ewald sphere',
   params: [
-    { key: 'lambda', label: 'Wavelength λ', min: 0.005, max: 1, step: 0.001, default: 0.1 },
+    { key: 'lambda', label: 'Wavelength λ', min: 0.005, max: 1, step: 0.001, default: 0.1, limits: [1e-4, 1] },
     { key: 'D', label: 'Camera constant λL', min: 0.2, max: 4, step: 0.001, default: 1 },
     { key: 'u0', label: 'Beam centre u', min: -6, max: 6, step: 0.001, default: 0 },
     { key: 'v0', label: 'Beam centre v', min: -6, max: 6, step: 0.001, default: 0 },

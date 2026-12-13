@@ -7,7 +7,7 @@ import { h } from './dom.js';
 import { openOverlay } from './dialog.js';
 import { saveButton, slug, pickFiles, blobBytes, canvasBlob } from './files.js';
 import { openWorkspace, newId, storageUsage, prefs } from '../store/workspace.js';
-import { sketchDoc, renderBundle, workspaceZip, parseImport } from '../io/formats.js';
+import { sketchDoc, sketchMeta, renderBundle, workspaceZip, parseImport, mediaFileName } from '../io/formats.js';
 import { clone, normalizeState, STATE_VERSION } from '../state.js';
 import { BUILD } from '../build-info.js';
 
@@ -38,7 +38,7 @@ export async function initWorkspace() {
   return { ws, draft, last };
 }
 
-/** Attach workspace state to ctx after the store exists. */
+/** Attach workspace state to ctx after the store exists (no listeners: boot may call this twice). */
 export async function attachWorkspace(ctx, { ws, draft, last, hot }) {
   ctx.ws = ws;
   ctx.wsView = { list: [], renderCount: new Map(), urls: new Map(), filter: '', usage: null, includeRenders: false, problem: null, loaded: false };
@@ -50,17 +50,22 @@ export async function attachWorkspace(ctx, { ws, draft, last, hot }) {
     let rec = null;
     try { rec = await ws.getSketch(meta.id); } catch (e) { rec = null; }
     if (rec) {
-      ctx.doc = { id: rec.id, name: rec.name, notes: rec.notes, tags: rec.tags, created: rec.created, savedJSON: JSON.stringify(normalizeState(rec.state)), dirty: false };
+      const m = sketchMeta(rec);
+      ctx.doc = { id: rec.id, name: m.name, notes: m.notes, tags: m.tags, created: m.created, savedJSON: JSON.stringify(normalizeState(rec.state)), dirty: false };
       ctx.doc.dirty = JSON.stringify(ctx.store.state) !== ctx.doc.savedJSON;
     }
   } else if (draft?.doc && !hot) {
-    ctx.doc.name = draft.doc.name || ctx.doc.name;
+    ctx.doc.name = sketchMeta(draft.doc).name || ctx.doc.name;
   }
+  await refreshList(ctx);
+}
+
+/** Page-wide workspace listeners: flush the draft when the page is hidden; drag-and-drop import. */
+export function listenWorkspace(ctx) {
   const flush = () => { if (ctx.draftTimer) { clearTimeout(ctx.draftTimer); writeDraft(ctx); } };
   window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
   setupDrop(ctx);
-  await refreshList(ctx);
 }
 
 // ---- working document and draft ------------------------------------------------------
@@ -102,9 +107,10 @@ function docStatus(ctx) {
 }
 
 function setDoc(ctx, rec) {
+  const m = rec ? sketchMeta(rec) : null;
   ctx.doc = {
-    id: rec?.id ?? null, name: rec?.name ?? (ctx.store.state.name || 'Untitled'), notes: rec?.notes ?? '', tags: rec?.tags ?? [],
-    created: rec?.created ?? null, savedJSON: JSON.stringify(ctx.store.state), dirty: false,
+    id: rec?.id ?? null, name: m ? m.name : ctx.store.state.name || 'Untitled', notes: m?.notes ?? '', tags: m?.tags ?? [],
+    created: m?.created ?? null, savedJSON: JSON.stringify(ctx.store.state), dirty: false,
   };
   if (rec) prefs.set('lastSketch', rec.id);
   scheduleDraft(ctx);
@@ -231,10 +237,14 @@ async function deleteSketch(ctx, id) {
 async function updateRecord(ctx, id, patch) {
   const rec = await ctx.ws.getSketch(id);
   if (!rec) return null;
-  Object.assign(rec, patch, { modified: iso() });
+  patch = patch !== null && typeof patch === 'object' ? patch : {};
+  const m = sketchMeta(patch); // only name, notes and tags can be changed this way
+  const has = (k) => Object.prototype.hasOwnProperty.call(patch, k);
+  for (const k of ['name', 'notes', 'tags']) if (has(k)) rec[k] = m[k];
+  rec.modified = iso();
   await ctx.ws.putSketch(rec);
   if (ctx.doc.id === id) {
-    for (const k of ['name', 'notes', 'tags']) if (k in patch) ctx.doc[k] = patch[k];
+    for (const k of ['name', 'notes', 'tags']) if (has(k)) ctx.doc[k] = rec[k];
     scheduleDraft(ctx);
   }
   await refreshList(ctx);
@@ -258,11 +268,22 @@ export async function addRender(ctx, { id, sketchId, kind, mime, file, blob, thu
 }
 
 export async function bundleBlob(rec) {
-  const zip = renderBundle({ media: await blobBytes(rec.blob), file: rec.file, state: rec.state, render: rec.render, thumb: await blobBytes(rec.thumb) });
+  const zip = renderBundle({ media: await blobBytes(rec.blob), file: rec.file, state: rec.state, render: { ...rec.render, kind: rec.kind }, thumb: await blobBytes(rec.thumb) });
   return new Blob([zip], { type: 'application/zip' });
 }
 
-const bundleName = (rec) => rec.file.replace(/\.[a-z0-9]+$/i, '') + '.zip';
+/**
+ * A stored render's media as a Blob typed from its kind, and a safe file name.
+ * Stored types and names are never used as they are (older builds kept them from imported files).
+ */
+export function renderMedia(rec) {
+  const file = mediaFileName({ ...rec.render, file: rec.file, mime: rec.mime }, rec.kind);
+  const type = file.endsWith('.png') ? 'image/png' : file.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
+  return { blob: new Blob([rec.blob], { type }), file };
+}
+
+const bundleName = (rec) => renderMedia(rec).file.replace(/\.[a-z0-9]+$/i, '') + '.zip';
+const tagsOf = (s) => (Array.isArray(s.tags) ? s.tags.map(String) : []);
 
 export function describeRender(r) {
   const m = r.render || {};
@@ -316,7 +337,7 @@ function updateStatus(ctx) {
 
 function matches(s, q) {
   if (!q) return true;
-  const hay = `${s.name} ${(s.tags || []).join(' ')}`.toLowerCase();
+  const hay = `${s.name} ${tagsOf(s).join(' ')}`.toLowerCase();
   return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w.replace(/^#/, '')));
 }
 
@@ -339,7 +360,7 @@ function renderGrid(ctx, grid) {
     url ? h('img', { src: url, alt: '', loading: 'lazy' }) : h('span', { class: 'noimg' }),
     h('span', { class: 'cname' }, s.name),
     h('span', { class: 'cmeta' }, short(s.modified), n ? ` · ${n} render${n > 1 ? 's' : ''}` : ''),
-    s.tags?.length ? h('span', { class: 'ctags' }, s.tags.map((t) => h('span', { class: 'tag' }, t))) : null);
+    tagsOf(s).length ? h('span', { class: 'ctags' }, tagsOf(s).map((t) => h('span', { class: 'tag' }, t))) : null);
   }));
 }
 
@@ -422,7 +443,7 @@ async function openDetail(ctx, id) {
   const field = (label, el) => { const fid = 'd-' + label.toLowerCase(); el.id = fid; return h('div', { class: 'ctl ctl-text' }, h('label', { for: fid }, label), el); };
   const name = h('input', { type: 'text', value: rec.name, maxlength: 120 });
   name.addEventListener('change', () => guard(ctx, async () => { await updateRecord(ctx, id, { name: name.value.trim() || 'Untitled' }); if (ctx.doc.id === id) ctx.rebuild(); status.textContent = 'Renamed.'; }));
-  const tags = h('input', { type: 'text', value: (rec.tags || []).join(', '), placeholder: 'comma, separated' });
+  const tags = h('input', { type: 'text', value: tagsOf(rec).join(', '), placeholder: 'comma, separated' });
   tags.addEventListener('change', () => guard(ctx, async () => {
     const list = [...new Set(tags.value.split(',').map((t) => t.trim()).filter(Boolean))];
     await updateRecord(ctx, id, { tags: list });
@@ -435,7 +456,7 @@ async function openDetail(ctx, id) {
     `Created ${when(rec.created)} · modified ${when(rec.modified)} · schema v${rec.schemaVersion ?? '?'} · engine ${engineText(rec.engine)}`);
 
   const show = (r) => {
-    const src = url(r.blob);
+    const src = url(renderMedia(r).blob);
     viewer.replaceChildren(r.kind === 'video'
       ? h('video', { src, controls: true, loop: true, autoplay: true, muted: true, playsInline: true, 'aria-label': describeRender(r) })
       : h('img', { src, alt: describeRender(r) }));
@@ -450,7 +471,7 @@ async function openDetail(ctx, id) {
           h('span', { class: 'hint' }, `${when(r.created)} · ${mb(r.bytes || r.blob?.size || 0)} · engine ${engineText(r.render?.engine)}`),
           h('div', { class: 'row wrap' },
             h('button', { type: 'button', onclick: () => show(r) }, r.kind === 'video' ? 'Play' : 'View'),
-            saveButton(ctx, r.kind === 'video' ? 'Save video' : 'Save PNG', r.blob, r.file, status),
+            saveButton(ctx, r.kind === 'video' ? 'Save video' : 'Save PNG', renderMedia(r).blob, renderMedia(r).file, status),
             saveButton(ctx, 'Save bundle .zip', () => bundleBlob(r), bundleName(r), status),
             h('button', {
               type: 'button', title: 'Load the exact state this render was made from',
@@ -514,16 +535,17 @@ async function addImported(ctx, item, kind) {
   }
   let renders = 0;
   for (const r of item.renders) {
+    // parseImport checked r.render: kind and mime come from the media bytes (PNG, WebM or MP4), file is a safe name
+    const { kind, mime, file } = r.render;
     let rid = r.render.id;
     if (!rid || (await ws.getRender(rid))) rid = newId('r');
-    const mime = r.render.mime || (r.render.kind === 'video' ? 'video/webm' : 'image/png');
     const blob = new Blob([r.media], { type: mime });
     let thumb = r.thumb ? new Blob([r.thumb], { type: 'image/png' }) : null;
-    if (!thumb && mime === 'image/png') {
+    if (!thumb && kind === 'still') {
       try { thumb = await thumbFrom(await createImageBitmap(blob)); } catch (e) { thumb = null; }
     }
     await ws.putRender({
-      id: rid, sketchId: sid, created: r.render.created || now, kind: r.render.kind || 'still', mime, file: r.render.file,
+      id: rid, sketchId: sid, created: r.render.created || now, kind, mime, file,
       blob, thumb, state: r.state, render: { ...r.render, id: rid, sketchId: sid }, engine: r.render.engine || null, bytes: blob.size,
     });
     renders++;
@@ -588,7 +610,7 @@ export function workspaceAPI(ctx) {
     status: () => ({ persistent: ctx.ws.persistent, reason: ctx.ws.reason, doc: { ...ctx.doc, savedJSON: undefined }, usage: ctx.wsView.usage }),
     list: async () => (await ctx.ws.listSketches()).map(strip),
     renders: async (id) => (await ctx.ws.listRenders(id)).map(strip),
-    save: async ({ asNew = false, name } = {}) => { if (name) ctx.doc.name = name; return strip(await saveSketch(ctx, { asNew })); },
+    save: async ({ asNew = false, name } = {}) => { if (name) ctx.doc.name = sketchMeta({ name }).name; return strip(await saveSketch(ctx, { asNew })); },
     open: async (id) => strip(await openSketch(ctx, id)),
     duplicate: async (id) => strip(await duplicateSketch(ctx, id)),
     remove: async (id) => { const r = await deleteSketch(ctx, id); return { sketch: r.sketch?.id, renders: r.renders.length }; },

@@ -3,6 +3,7 @@
 // `persistent` is false (the UI shows that saving is off).
 //
 // sketch record: {id, name, notes, tags[], created, modified, schemaVersion, engine, state, thumb: Blob|null}
+// drafts: 'draft' (the autosaved working document) and 'aside-<date>' (drafts that failed to open at boot)
 // render record: {id, sketchId, created, kind, mime, name, blob, thumb: Blob|null, state, render, engine}
 
 const DB_NAME = 'reciprocal-studio';
@@ -60,6 +61,10 @@ class IDBWorkspace {
   async deleteRender(id) { return this.run('renders', 'readwrite', async (r) => { const rec = await req(r.get(id)); r.delete(id); return rec; }); }
   getDraft() { return this.run('drafts', 'readonly', (d) => req(d.get('draft'))); }
   putDraft(draft) { return this.run('drafts', 'readwrite', (d) => req(d.put({ ...draft, id: 'draft' }))); }
+  /** Keep a draft that could not be opened under its own key (it is not deleted), so boot no longer loads it. */
+  setAsideDraft(draft) {
+    return this.run('drafts', 'readwrite', (d) => { d.put({ ...draft, id: `aside-${new Date().toISOString()}` }); d.delete('draft'); });
+  }
 }
 
 class MemoryWorkspace {
@@ -81,6 +86,7 @@ class MemoryWorkspace {
   async deleteRender(id) { const rec = this.r.get(id); this.r.delete(id); return rec; }
   async getDraft() { return this.d; }
   async putDraft(draft) { this.d = { ...draft, id: 'draft' }; }
+  async setAsideDraft(draft) { this.aside = [...(this.aside || []), draft]; this.d = null; }
 }
 
 export async function openWorkspace({ timeoutMs = 3000 } = {}) {

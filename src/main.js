@@ -1,6 +1,9 @@
 // Boot: workspace (IndexedDB or in-memory) + draft, store, app, UI, keyboard,
 // window.reciprocal. Boot order for the working document:
 // hot-reload data > autosaved draft > last-open sketch > preset 1.
+// If that document cannot be opened, boot never stops there: the document is
+// set aside (a draft is kept under its own key, a sketch stays in the
+// workspace), preset 1 is loaded and a notice says so.
 
 import { Store, clone, normalizeState } from './state.js';
 import { App } from './app.js';
@@ -11,7 +14,8 @@ import { setupViewport } from './ui/viewport.js';
 import { Inset } from './ui/inset.js';
 import { h } from './ui/dom.js';
 import { initDownloads, canvasBlob, blobBytes } from './ui/files.js';
-import { initWorkspace, attachWorkspace, onStoreChange, startNewDoc, workspaceAPI, b64, unb64 } from './ui/workspace.js';
+import { initWorkspace, attachWorkspace, listenWorkspace, onStoreChange, startNewDoc, workspaceAPI, b64, unb64 } from './ui/workspace.js';
+import { prefs } from './store/workspace.js';
 import { pngWithState, renderMeta, reproductionSource } from './io/formats.js';
 import { encodeLoop, hasWebCodecs } from './io/video.js';
 
@@ -25,10 +29,11 @@ async function start(data = {}) {
   const reduced = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const hot = data && typeof data === 'object' && data.version ? data : null;
   const boot = await initWorkspace();
+  const source = hot ? 'hot' : boot.draft ? 'draft' : boot.last ? 'last' : 'preset';
   const initial = hot || boot.draft?.state || boot.last?.state || presetState(0);
 
-  let store;
-  try { store = new Store(initial); } catch (e) { store = new Store(presetState(0)); }
+  let store, failure = null;
+  try { store = new Store(initial); } catch (e) { failure = e; store = new Store(presetState(0)); }
   let app;
   try {
     app = new App({ canvas: document.getElementById('view'), store });
@@ -36,7 +41,7 @@ async function start(data = {}) {
     fatal(`${e.message} Reciprocal studio needs a browser with WebGL2.`);
     return;
   }
-  if (!hot && boot.draft && Number.isFinite(boot.draft.time)) app.setTime(boot.draft.time);
+  if (!failure && !hot && boot.draft && Number.isFinite(boot.draft.time)) app.setTime(boot.draft.time);
 
   const toastEl = document.getElementById('toast');
   let toastTimer = 0;
@@ -58,6 +63,7 @@ async function start(data = {}) {
   };
   ctx.loadState = (obj, label) => startNewDoc(ctx, obj, label);
   const panelEl = document.getElementById('panel');
+  const inset = new Inset(ctx, document.getElementById('inset'));
   let rebuildPending = false;
   ctx.rebuild = () => {
     if (rebuildPending) return;
@@ -65,13 +71,35 @@ async function start(data = {}) {
     queueMicrotask(() => { rebuildPending = false; buildPanel(ctx, panelEl); inset.draw(); });
   };
 
-  await attachWorkspace(ctx, { ...boot, hot });
+  // Open the document: workspace link, one frame on the CPU side, the panel. Any of these can
+  // throw on a document this build cannot handle; then fall back to preset 1.
+  const open = async (b) => {
+    await attachWorkspace(ctx, b);
+    app.frameAt(app.time);
+    buildPanel(ctx, panelEl);
+  };
+  try {
+    if (failure) throw failure;
+    await open({ ...boot, hot });
+  } catch (e) {
+    if (source === 'preset') throw e;
+    console.warn('Reciprocal studio: could not open the saved document; loading preset 1.', e);
+    if (source === 'draft') await boot.ws.setAsideDraft(boot.draft).catch(() => {});
+    if (source === 'last') prefs.set('lastSketch', null);
+    store.replace(presetState(0), { record: false });
+    app.setTime(0);
+    await open({ ws: boot.ws });
+    const what = { hot: 'The document sent by the host', draft: 'Your autosaved draft', last: 'The last open sketch' }[source];
+    const kept = { hot: '', draft: ' The draft was kept in browser storage, not deleted.', last: ' It is still in the workspace.' }[source];
+    ctx.wsView.problem = `${what} could not be opened (${e?.message || e}), so preset 1 was loaded instead.${kept}`;
+    ctx.toast(`${what} could not be opened; preset 1 was loaded instead.`, { ms: 8000 });
+    ctx.rebuild();
+  }
 
-  const inset = new Inset(ctx, document.getElementById('inset'));
   setupViewport(ctx, inset);
   initDownloads(ctx); // synchronous when not hosted; rebuilds the panel when the host answers
   buildTransport(ctx, document.getElementById('transport'));
-  buildPanel(ctx, panelEl);
+  listenWorkspace(ctx);
 
   store.subscribe((info) => {
     if (info.structural) ctx.rebuild();

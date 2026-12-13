@@ -14,8 +14,10 @@ import { PRESETS, presetState } from '../presets/presets.js';
 import { exportSection } from './export.js';
 import { workspaceSection, startNewDoc } from './workspace.js';
 import { stateDialog, copyState } from './dialog.js';
+import { rgbToHex } from '../util/math.js';
 
 const find = (schema, key) => schema.find((p) => p.key === key);
+const fmt3 = (x) => (Number.isFinite(x) ? String(+x.toPrecision(3)) : '?');
 
 function section(ctx, id, title, body, defOpen = false) {
   const open = ctx.ui.open[id] ?? defOpen;
@@ -121,7 +123,7 @@ function motifEditor(ctx, i) {
     c.motif.map((e, k) => h('button', {
       type: 'button', role: 'tab', class: 'chip', 'aria-selected': k === j ? 'true' : 'false',
       'aria-label': `Element ${k + 1}`, onclick: () => { ui.motifSel = k; ctx.rebuild(); },
-    }, h('span', { class: 'sw', style: { background: `rgb(${e.color.map((x) => Math.round(x * 255)).join(',')})` } }), String(k + 1))),
+    }, h('span', { class: 'sw', style: { background: rgbToHex(e.color) } }), String(k + 1))),
   );
   const tools = h('div', { class: 'row wrap' },
     c.motif.length < MAX_MOTIF ? button('Add element', () => {
@@ -217,7 +219,7 @@ function motionBody(ctx) {
     MOTION_PARAMS.map((p) => numberControl(ctx, `motion.${p.key}`, p)),
     group('Oscillators',
       lfos.length ? h('ul', { class: 'lfo-list' }, lfos.map(([path, l]) => h('li', {},
-        h('span', {}, describePath(path), h('span', { class: 'dim' }, ` · ±${+l.amp.toPrecision(3)}, ${l.cycles}×`)),
+        h('span', {}, describePath(path), h('span', { class: 'dim' }, ` · ±${fmt3(l.amp)}, ${fmt3(l.cycles)}×`)),
         button('Remove', () => store.update((st) => { delete st.lfo[path]; }), { class: 'small', 'aria-label': `Remove oscillator on ${describePath(path)}` }))))
         : h('p', { class: 'hint' }, 'Press ∿ next to any slider to give it an oscillator. Whole cycles per loop make seamless loops.'),
       lfos.length ? button('Remove all oscillators', () => store.update((st) => { st.lfo = {}; }), { class: 'small' }) : null),

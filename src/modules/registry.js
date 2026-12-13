@@ -21,9 +21,12 @@
 // are numbers (float uniforms); `type: 'color'` → vec3; `type: 'select'` with
 // `glsl: 'int'` → int uniform holding the option index (otherwise CPU-side only).
 //
-// Param schema: {key, label, min, max, step, default, unit?, animatable?, wrap?}
+// Param schema: {key, label, min, max, step, default, unit?, animatable?, wrap?, integer?, limits?}
 //   animatable defaults to true for numbers; wrap: 360 makes A/B morph take the
-//   short way round.
+//   short way round. Every state is checked against these schemas on the way in
+//   (src/state-sanitize.js): numbers are clamped to [min, max] (or to
+//   limits: [lo, hi] where files and the API may go beyond the slider's range)
+//   and rounded if integer: true; selects must be one of their options.
 
 const kinds = { projection: new Map(), structure: new Map(), colour: new Map() };
 

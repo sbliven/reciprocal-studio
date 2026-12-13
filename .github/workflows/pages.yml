@@ -59,8 +59,10 @@ jobs:
           npm install --no-save --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"
           npx playwright install --with-deps chromium
 
-      - name: Build
-        run: npm run build
+      # The Pages build carries a Content-Security-Policy <meta> (inline script allowed by
+      # hash only); the tests below run against it, so a CSP violation fails the job.
+      - name: Build (with CSP, for Pages)
+        run: npm run build:pages
 
       - name: Test (headless, no screenshots)
         run: npm run test:ci

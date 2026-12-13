@@ -1,8 +1,9 @@
 // State: one JSON object (schema documented in README.md), defaults, get/set
 // by path, LFO + A/B morph evaluation at time t, and an undoable store.
 
-import { listModules, getModule, hasModule, moduleDefaults } from './modules/index.js';
+import { listModules, getModule, moduleDefaults } from './modules/index.js';
 import { clamp } from './util/math.js';
+import { sanitizeState } from './state-sanitize.js';
 
 export const STATE_VERSION = 2;
 
@@ -62,11 +63,17 @@ export const MOTION_PARAMS = [
 ];
 export const MORPH_PARAMS = [{ key: 't', label: 'Morph A → B', min: 0, max: 1, step: 0.0001, default: 0 }];
 export const RENDER_PARAMS = [
-  { key: 'cap', label: 'Samples when still', min: 1, max: 256, step: 1, default: 32, animatable: false },
+  { key: 'cap', label: 'Samples when still', min: 1, max: 256, step: 1, default: 32, animatable: false, integer: true },
   { key: 'dragScale', label: 'Render scale while dragging', min: 0.25, max: 1, step: 0.05, default: 0.5, animatable: false },
   { key: 'playScale', label: 'Render scale while playing', min: 0.25, max: 1, step: 0.05, default: 1, animatable: false },
-  { key: 'playSamples', label: 'Samples per frame while playing', min: 1, max: 8, step: 1, default: 1, animatable: false },
+  { key: 'playSamples', label: 'Samples per frame while playing', min: 1, max: 8, step: 1, default: 1, animatable: false, integer: true },
 ];
+
+/** Allowed export settings (the Export panel offers exactly these; imports are held to them). */
+export const OUTPUT_OPTIONS = {
+  still: { size: [1024, 2048, 3072, 4096], samples: [8, 16, 32, 64, 128] },
+  video: { size: [480, 720, 1080, 1440, 2160], fps: [24, 25, 30, 50, 60], samples: [1, 2, 4, 8, 16, 32], mbps: [4, 8, 16, 32, 64], codec: ['vp9', 'vp8'] },
+};
 
 /** Render settings for exported artefacts (stored in the document so they travel with it). */
 export function defaultOutput() {
@@ -87,8 +94,9 @@ export const MIGRATIONS = {
 };
 
 export function migrate(obj) {
-  let s = clone(obj) || {};
-  let v = Number.isInteger(s.version) ? s.version : 1;
+  let s = clone(obj);
+  if (!isObj(s)) s = {};
+  let v = Number.isInteger(s.version) && s.version >= 1 ? s.version : 1;
   if (v > STATE_VERSION) return s; // newer than this build: best effort
   while (v < STATE_VERSION) {
     s = MIGRATIONS[v](s);
@@ -144,60 +152,39 @@ export function defaultState() {
 export const clone = (o) => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)));
 const isObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
 
-/** Merge `src` into `dst` (mutates dst). Arrays replace, objects recurse. */
-export function deepMerge(dst, src) {
-  if (!isObj(src)) return dst;
-  for (const k of Object.keys(src)) {
-    const v = src[k];
-    if (isObj(v) && isObj(dst[k])) deepMerge(dst[k], v);
-    else dst[k] = clone(v);
-  }
-  return dst;
+/**
+ * Bring any object up to the current schema: run the migrations, then rebuild
+ * it from the schemas with defaults for anything missing or invalid
+ * (src/state-sanitize.js). Every state that enters the app goes through here.
+ */
+export function normalizeState(partial = {}) {
+  return sanitizeState(migrate(partial));
 }
 
-/** Fill a partial / older state object with defaults so every field exists. */
-export function normalizeState(partial = {}) {
-  const s = defaultState();
-  const p = migrate(partial);
-  const comps = p.components;
-  delete p.components;
-  deepMerge(s, p);
-  if (Array.isArray(comps) && comps.length) {
-    s.components = comps.slice(0, MAX_COMPONENTS).map((c) => {
-      const base = defaultComponent(c.type || 'periodic');
-      const motif = c.motif;
-      const cc = { ...c };
-      delete cc.motif;
-      deepMerge(base, cc);
-      if (Array.isArray(motif)) base.motif = motif.slice(0, MAX_MOTIF).map((e) => defaultElement(e));
-      if (!hasModule('structure', base.type)) base.type = 'periodic';
-      return base;
-    });
-  }
-  if (!hasModule('projection', s.projection.type)) s.projection.type = 'section';
-  if (!hasModule('colour', s.colour.mode)) s.colour.mode = 'channels';
-  s.version = STATE_VERSION;
-  s.seed = Math.max(0, Math.floor(Number(s.seed) || 0));
-  return s;
-}
+// Path segments that would reach an object's prototype; never followed.
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const step = (o, k) => (o !== null && typeof o === 'object' && !UNSAFE_KEYS.has(k) && own(o, k) ? o[k] : undefined);
 
 export function getPath(obj, path) {
   let o = obj;
-  for (const k of path.split('.')) {
-    if (o == null) return undefined;
-    o = o[k];
+  for (const k of String(path).split('.')) {
+    o = step(o, k);
+    if (o === undefined) return undefined;
   }
   return o;
 }
 
 export function setPath(obj, path, value) {
-  const ks = path.split('.');
+  const ks = String(path).split('.');
+  const last = ks.pop();
   let o = obj;
-  for (let i = 0; i < ks.length - 1; i++) {
-    if (o[ks[i]] == null) return false;
-    o = o[ks[i]];
+  for (const k of ks) {
+    o = step(o, k);
+    if (o === null || typeof o !== 'object') return false;
   }
-  o[ks[ks.length - 1]] = value;
+  if (UNSAFE_KEYS.has(last) || o === null || typeof o !== 'object') return false;
+  o[last] = value;
   return true;
 }
 

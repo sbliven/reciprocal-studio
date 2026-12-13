@@ -11,7 +11,7 @@ import { saveButton, slug, canvasBlob, blobBytes } from './files.js';
 import { prepareRender, addRender, bundleBlob, thumbFrom, describeRender } from './workspace.js';
 import { pngWithState, renderMeta } from '../io/formats.js';
 import { encodeLoop, hasWebCodecs, loopFrames, CODECS } from '../io/video.js';
-import { clone } from '../state.js';
+import { clone, OUTPUT_OPTIONS } from '../state.js';
 
 export { initDownloads, saveBlob } from './files.js';
 
@@ -27,19 +27,21 @@ export function outputSize(ctx, long, even = false) {
   return [Math.max(2, w), Math.max(2, hh)];
 }
 
-function outSelect(ctx, label, path, options, fmtL = (x) => x) {
+/** Select for an export setting. A stored value outside the list is shown as it is, not as the first option. */
+function outSelect(ctx, label, path, fmtL = (x) => x) {
   const id = 'x-' + path.replace(/\./g, '-');
-  const parts = path.split('.');
-  const cur = parts.reduce((o, k) => o?.[k], ctx.store.state);
+  const [, sec, key] = path.split('.');
+  const cur = ctx.store.state.output[sec][key];
+  const options = OUTPUT_OPTIONS[sec][key].includes(cur) ? OUTPUT_OPTIONS[sec][key] : [cur, ...OUTPUT_OPTIONS[sec][key]];
   const s = h('select', {
     id, 'data-path': path,
     onchange: (e) => {
       const raw = e.target.value;
-      const v = typeof options[0] === 'number' ? +raw : raw;
+      const v = typeof OUTPUT_OPTIONS[sec][key][0] === 'number' ? +raw : raw;
       ctx.store.set(path, v, { record: false });
       ctx.rebuild();
     },
-  }, options.map((v) => h('option', { value: v, selected: v === cur }, fmtL(v))));
+  }, options.map((v) => h('option', { value: String(v), selected: v === cur }, String(fmtL(v)))));
   return h('div', { class: 'ctl ctl-select' }, h('label', { for: id }, label), s);
 }
 
@@ -62,18 +64,18 @@ export function exportSection(ctx) {
   return [
     h('div', { class: 'grp' }, h('h3', {}, 'Still image (PNG)'),
       h('div', { class: 'row' },
-        outSelect(ctx, 'Size (long side)', 'output.still.size', [1024, 2048, 3072, 4096], (x) => `${x} px`),
-        outSelect(ctx, 'Samples per pixel', 'output.still.samples', [8, 16, 32, 64, 128])),
+        outSelect(ctx, 'Size (long side)', 'output.still.size', (x) => `${x} px`),
+        outSelect(ctx, 'Samples per pixel', 'output.still.samples')),
       h('p', { class: 'hint' }, `At t = current time. The PNG carries its full state, so dropping it back here restores the sketch.`),
       pngBtn),
     h('div', { class: 'grp' }, h('h3', {}, 'Loop video'),
       h('div', { class: 'row' },
-        outSelect(ctx, 'Size (long side)', 'output.video.size', [480, 720, 1080, 1440, 2160], (x) => `${x} px`),
-        outSelect(ctx, 'Frame rate', 'output.video.fps', [24, 25, 30, 50, 60], (x) => `${x} fps`)),
+        outSelect(ctx, 'Size (long side)', 'output.video.size', (x) => `${x} px`),
+        outSelect(ctx, 'Frame rate', 'output.video.fps', (x) => `${x} fps`)),
       h('div', { class: 'row' },
-        outSelect(ctx, 'Samples per frame', 'output.video.samples', [1, 2, 4, 8, 16, 32]),
-        outSelect(ctx, 'Bit rate', 'output.video.mbps', [4, 8, 16, 32, 64], (x) => `${x} Mbit/s`)),
-      webcodecs ? outSelect(ctx, 'Codec', 'output.video.codec', Object.keys(CODECS), (x) => CODECS[x].label) : null,
+        outSelect(ctx, 'Samples per frame', 'output.video.samples'),
+        outSelect(ctx, 'Bit rate', 'output.video.mbps', (x) => `${x} Mbit/s`)),
+      webcodecs ? outSelect(ctx, 'Codec', 'output.video.codec', (x) => CODECS[x]?.label ?? x) : null,
       webcodecs
         ? h('p', { class: 'hint' }, `Frame-exact: ${F} frames of ${vw}×${vh} at t = i·${L.toFixed(2)}/${F} s, so the file loops seamlessly. Rendered offscreen; the view pauses meanwhile. (Speed affects live playback only.)`)
         : h('p', { class: 'note warn' }, 'This browser has no WebCodecs, so the loop can only be captured from the screen in real time. That output is not frame-exact: frames may be dropped or repeated and the loop seam may show. Use tools/render.mjs for an exact file.'),

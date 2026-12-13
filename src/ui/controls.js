@@ -25,7 +25,8 @@ export function rangeField({ label, meta, get, set, onDrag, extraButtons = [], p
   let dragging = false;
   const commit = (v) => {
     if (!isFinite(v)) return;
-    set(clamp(v, meta.min, meta.max));
+    v = clamp(v, meta.min, meta.max);
+    set(meta.integer ? Math.round(v) : v);
   };
   range.addEventListener('input', () => commit(fromS(+range.value)));
   range.addEventListener('pointerdown', () => {
@@ -115,7 +116,7 @@ function lfoEditor(ctx, path, meta) {
     get: () => get()?.amp, set: (v) => upd('amp', v),
   });
   const cyc = rangeField({
-    label: 'Cycles per loop', meta: { min: 0, max: 16, step: 1, default: 1 },
+    label: 'Cycles per loop', meta: { min: 0, max: 16, step: 1, default: 1, integer: true },
     get: () => get()?.cycles, set: (v) => upd('cycles', v),
   });
   const ph = rangeField({
@@ -133,7 +134,7 @@ function lfoEditor(ctx, path, meta) {
   const refresh = () => {
     amp.refresh(); cyc.refresh(); ph.refresh();
     const l = get();
-    if (l && document.activeElement !== wsel) wsel.value = l.wave || 'sine';
+    if (l && document.activeElement !== wsel) wsel.value = WAVES.some((w) => w[0] === l.wave) ? l.wave : 'sine';
   };
   refresh();
   return { el, refresh };

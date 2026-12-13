@@ -6,7 +6,7 @@
 // automorphism of Q(ζ_n) other than complex conjugation (s coprime to n,
 // s ≠ n − 1). This makes coincident k∥ always share the same k⊥.
 //   n = 5 → 2, 8 → 3, 10 → 3, 12 → 5; otherwise smallest valid s > 1.
-// (SPEC.md suggests s = 2 for n = 10, but 2 is not coprime to 10: coincident
+// (docs/SPEC.md suggests s = 2 for n = 10, but 2 is not coprime to 10: coincident
 // peaks then get different weights and the pattern loses its 10-fold symmetry.)
 
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
@@ -18,13 +18,17 @@ export function perpMultiplier(n) {
   return 1;
 }
 
+// Work bound: at most MAX_COMBOS index combinations, whatever the caller passes.
+const MAX_COMBOS = 2e6;
+const binom = (m, j) => { let c = 1; for (let i = 1; i <= j; i++) c = (c * (m - j + i)) / i; return c; };
+
 /** All distinct k∥ (scale 1) with their |k⊥|², for given n and M. Pure (callers may memoise). */
 export function enumeratePeaks(n, M) {
-  n = Math.max(3, Math.round(n));
-  M = Math.max(1, Math.round(M));
+  n = Number.isFinite(n) ? Math.min(18, Math.max(3, Math.round(n))) : 10;
+  M = Number.isFinite(M) ? Math.min(8, Math.max(1, Math.round(M))) : 1;
   const m = n % 2 ? n : n / 2;
-  // bound the loop count: (2M+1)^m ≤ 2e6
-  while (M > 1 && Math.pow(2 * M + 1, m) > 2e6) M--;
+  // bound the loop count: (2M+1)^m ≤ MAX_COMBOS
+  while (M > 1 && Math.pow(2 * M + 1, m) > MAX_COMBOS) M--;
   const s = perpMultiplier(n);
   const ex = [], ey = [], px = [], py = [];
   for (let k = 0; k < m; k++) {
@@ -34,35 +38,59 @@ export function enumeratePeaks(n, M) {
     py.push(Math.sin((2 * Math.PI * s * k) / n));
   }
   const map = new Map();
-  const digits = new Array(m).fill(-M);
-  let kx = 0, ky = 0, qx = 0, qy = 0;
-  for (let k = 0; k < m; k++) {
-    kx -= M * ex[k]; ky -= M * ey[k]; qx -= M * px[k]; qy -= M * py[k];
-  }
   const KPERP2 = 64, KPAR2 = 24 * 24;
-  for (;;) {
+  const add = (kx, ky, qx, qy) => {
     const kp2 = qx * qx + qy * qy;
     if (kp2 <= KPERP2 && kx * kx + ky * ky <= KPAR2) {
       const key2 = (Math.round(kx * 1e4) + 500000) * 1e6 + (Math.round(ky * 1e4) + 500000);
       const prev = map.get(key2);
       if (prev === undefined || kp2 < prev[2]) map.set(key2, [kx, ky, kp2]);
     }
-    // odometer increment
-    let k = 0;
-    for (; k < m; k++) {
-      if (digits[k] < M) {
-        digits[k]++;
-        kx += ex[k]; ky += ey[k]; qx += px[k]; qy += py[k];
-        break;
-      }
-      // reset digit k from +M to −M
-      digits[k] = -M;
-      kx -= 2 * M * ex[k]; ky -= 2 * M * ey[k]; qx -= 2 * M * px[k]; qy -= 2 * M * py[k];
+  };
+  let maxNonZero = m;
+  if (Math.pow(2 * M + 1, m) <= MAX_COMBOS) {
+    const digits = new Array(m).fill(-M);
+    let kx = 0, ky = 0, qx = 0, qy = 0;
+    for (let k = 0; k < m; k++) {
+      kx -= M * ex[k]; ky -= M * ey[k]; qx -= M * px[k]; qy -= M * py[k];
     }
-    if (k === m) break;
+    for (;;) {
+      add(kx, ky, qx, qy);
+      // odometer increment
+      let k = 0;
+      for (; k < m; k++) {
+        if (digits[k] < M) {
+          digits[k]++;
+          kx += ex[k]; ky += ey[k]; qx += px[k]; qy += py[k];
+          break;
+        }
+        // reset digit k from +M to −M
+        digits[k] = -M;
+        kx -= 2 * M * ex[k]; ky -= 2 * M * ey[k]; qx -= 2 * M * px[k]; qy -= 2 * M * py[k];
+      }
+      if (k === m) break;
+    }
+  } else {
+    // Odd n ≥ 15: even M = 1 gives 3^n combinations. Keep those with at most r
+    // non-zero indices (r as large as the budget allows). That set is unchanged
+    // by k → k+1 (a rotation by 2π/n), so the pattern keeps its n-fold symmetry.
+    let count = 1;
+    maxNonZero = 0;
+    while (maxNonZero < m && count + binom(m, maxNonZero + 1) * 2 ** (maxNonZero + 1) <= MAX_COMBOS) {
+      maxNonZero++;
+      count += binom(m, maxNonZero) * 2 ** maxNonZero;
+    }
+    const walk = (k, left, kx, ky, qx, qy) => {
+      if (k === m) { add(kx, ky, qx, qy); return; }
+      walk(k + 1, left, kx, ky, qx, qy);
+      if (!left) return;
+      walk(k + 1, left - 1, kx + ex[k], ky + ey[k], qx + px[k], qy + py[k]);
+      walk(k + 1, left - 1, kx - ex[k], ky - ey[k], qx - px[k], qy - py[k]);
+    };
+    walk(0, maxNonZero, 0, 0, 0, 0);
   }
   const list = [...map.values()];
-  const out = { n, M, s, m, kx: new Float64Array(list.length), ky: new Float64Array(list.length), kperp2: new Float64Array(list.length) };
+  const out = { n, M, s, m, maxNonZero, kx: new Float64Array(list.length), ky: new Float64Array(list.length), kperp2: new Float64Array(list.length) };
   list.forEach((p, i) => { out.kx[i] = p[0]; out.ky[i] = p[1]; out.kperp2[i] = p[2]; });
   return out;
 }
