@@ -17,6 +17,7 @@ npm install            # esbuild, fflate, webm-muxer, the Instrument Sans font f
 npm run build          # → dist/index.html (one file: JS, CSS and fonts inlined)
 npm run dev            # rebuild on change
 npm test               # build + headless checks (Playwright/Chromium) → tests/results.json, shots/
+npm run test:ci        # the CI checks: the existing dist/, no screenshots (run npm run build first)
 node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, timings, shots
 node tools/render.mjs --preset decagonal --size 1080 --fps 30 --samples 32   # offline renderer
 ```
@@ -41,6 +42,28 @@ Open `dist/index.html` in a browser with WebGL2. It boots in this order:
 | Add an oscillator (LFO) to a numeric control | Click its ∿ button. |
 | Morph between two states | Motion → A/B morph: store A and B, then move or animate the slider. |
 | Import | Drop `.json`, `.png` or `.zip` files anywhere on the page. |
+
+## Deployment
+
+`.github/workflows/pages.yml` runs on every pull request and every push to
+`main`. It runs `npm ci`, installs ffmpeg and Playwright's Chromium, builds
+`dist/index.html` and runs `npm run test:ci`. If a check fails,
+`tests/results.json` is uploaded as an artifact. Playwright is installed in
+the workflow only, at the version in `PLAYWRIGHT_VERSION`; keep that in step
+with your local Playwright.
+
+On a push to `main`, or a manual run on `main` (Actions → CI and Pages → Run
+workflow), the tested `dist/` is then deployed to GitHub Pages:
+<https://sbliven.github.io/reciprocal-studio/>. The page is one file with no
+absolute paths, so it works from that sub-path as it is.
+
+**One-time setup.** The repository owner must set Settings → Pages → Build and
+deployment → Source to **GitHub Actions**. The workflow's `GITHUB_TOKEN` cannot
+enable Pages itself, so the deploy job fails until this is done.
+
+The workflow needs no secrets. Jobs get read-only access to the repository;
+only the deploy job may write to Pages (`pages: write`, `id-token: write`).
+Every action is pinned to a commit SHA.
 
 ## Scripting API (`window.reciprocal`)
 
