@@ -99,7 +99,7 @@ Every action is pinned to a commit SHA.
 | `cpuIntensity(q)` | The CPU reference value at q. |
 | `presets()` / `loadPreset(id)` / `presetState(id)` | List, load or read the presets. |
 | `readArtefact(name, base64)` | Parses any exported `.json`, `.png` or `.zip`. |
-| `workspace` | `list`, `save`, `open`, `duplicate`, `remove`, `update`, `renders`, `import`, `exportSketch`, `exportRender`, `exportWorkspace`, `status`. |
+| `workspace` | `list`, `save`, `open`, `duplicate`, `remove`, `update`, `renders`, `import`, `exportSketch`, `exportRender`, `exportWorkspace`, `status`, `flushDraft` (resolves once the stored draft holds every change so far). |
 
 These also exist for the tests: `cpuPixel`, `cpuProject`, `gpuProbe`,
 `renderRaw`, `benchmark`, `info`, `engine` and `version` (the schema version).
@@ -346,8 +346,12 @@ All deletes are undone from an in-page toast; the page never uses `confirm()`.
   - `renders`: the media Blob, a thumbnail, the exact state snapshot and
     render.json, indexed by `sketchId`;
   - `drafts`.
-- The working document autosaves as a draft 0.7 s after the last change, and
-  again when the page is hidden.
+- The working document autosaves as a draft. Edits such as a slider drag
+  write it 0.7 s after the last change. Actions that replace the document
+  (open, import, preset, paste, `setState`, undo/redo, save, rename, delete)
+  write it at once. A pending write is also made when the page is hidden.
+  `workspace.flushDraft()` resolves once the stored draft holds every change;
+  the tests wait on it, never on a fixed delay.
 - localStorage holds only `reciprocal-studio/lastSketch`.
 - If IndexedDB is missing or throws, the same code runs in memory and the
   panel shows "Saving is off…". Quota errors produce a plain message. The
@@ -535,7 +539,8 @@ no CSP violations.
   - PNG iTXt: round-trips, all CRCs valid.
   - Sketch, bundle and workspace exports and imports, with the merge rules.
   - Delete followed by Undo from the toast.
-  - The draft survives a reload.
+  - The draft survives a reload. Replacing the document writes it at once;
+    an edit is debounced, and `flushDraft()` writes it now.
   - The in-memory fallback note appears.
   - The WebCodecs fallback label appears.
   - The browser WebM decodes to exactly fps·L VP9 frames.

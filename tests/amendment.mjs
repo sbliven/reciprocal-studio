@@ -247,13 +247,37 @@ export async function amendmentChecks({ browser, page, check, results, root, dis
     check('delete shows an in-page Undo toast that restores the sketch and its renders', after === before - 1 && rendersGone === 0 && restored === 2,
       { before, after, rendersAfterDelete: rendersGone, rendersAfterUndo: restored });
 
-    // draft autosave survives a reload, including the link to the open sketch
-    await pa.evaluate(async (id) => { const R = window.reciprocal; await R.workspace.open(id); const s = R.getState(); s.view.zoom = 2.345; R.setState(s); }, savedId);
-    await pa.waitForTimeout(1500);
+    // draft autosave survives a reload, including the link to the open sketch. No sleeps: a transaction the test
+    // creates runs after every write the page has already started (IndexedDB keeps their order), so each read
+    // below sees exactly the writes made before it.
+    const writes = await pa.evaluate(async (id) => {
+      const R = window.reciprocal;
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('reciprocal-studio'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const read = () => new Promise((res, rej) => {
+        const q = db.transaction('drafts').objectStore('drafts').get('draft');
+        q.onsuccess = () => res({ id: q.result?.doc?.id, zoom: q.result?.state?.view?.zoom, size: q.result?.state?.output?.still?.size });
+        q.onerror = () => rej(q.error);
+      });
+      await R.workspace.open(id);
+      const s = R.getState(); s.view.zoom = 2.345; R.setState(s);
+      await Promise.resolve(); // the page writes after the current script, so that one write covers a replace and its doc change
+      const replaced = await read();
+      const el = document.querySelector('[data-path="output.still.size"]');
+      const want = el.value === '4096' ? 1024 : 4096;
+      el.value = String(want); el.dispatchEvent(new Event('change'));
+      const edited = await read(); // created in the same task as the edit, so before any debounced write
+      await R.workspace.flushDraft();
+      const flushed = await read();
+      db.close();
+      return { replaced, edited, flushed, want };
+    }, savedId);
+    check('draft writes: replacing the document (open, setState) writes the draft at once; a control edit is debounced, and workspace.flushDraft() writes it now',
+      writes.replaced.id === savedId && writes.replaced.zoom === 2.345 && writes.edited.size !== writes.want && writes.flushed.size === writes.want && writes.flushed.zoom === 2.345, writes);
     await pa.reload();
     await pa.waitForFunction(() => window.reciprocal && window.reciprocal.info().samples > 0, null, { timeout: 60000 });
-    const after2 = await pa.evaluate(() => ({ zoom: window.reciprocal.getState().view.zoom, doc: window.reciprocal.workspace.status().doc }));
-    check('the working document autosaves as a draft: a reload restores the edit and its sketch link', after2.zoom === 2.345 && after2.doc.id === savedId && after2.doc.dirty === true, after2);
+    const after2 = await pa.evaluate(() => ({ zoom: window.reciprocal.getState().view.zoom, size: window.reciprocal.getState().output.still.size, doc: window.reciprocal.workspace.status().doc }));
+    check('the working document autosaves as a draft: a reload restores the edit and its sketch link',
+      after2.zoom === 2.345 && after2.size === writes.want && after2.doc.id === savedId && after2.doc.dirty === true, after2);
   }
 
   // ---- import into another browser profile: workspace zip, PNG, drag-and-drop ------------------------
