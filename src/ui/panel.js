@@ -15,13 +15,14 @@ import { exportSection } from './export.js';
 import { workspaceSection, startNewDoc } from './workspace.js';
 import { stateDialog, copyState } from './dialog.js';
 import { rgbToHex } from '../util/math.js';
+import { sectionNav } from './layout.js';
 
 const find = (schema, key) => schema.find((p) => p.key === key);
 const fmt3 = (x) => (Number.isFinite(x) ? String(+x.toPrecision(3)) : '?');
 
 function section(ctx, id, title, body, defOpen = false) {
   const open = ctx.ui.open[id] ?? defOpen;
-  const d = h('details', { class: 'sec', open }, h('summary', {}, h('span', {}, title)), h('div', { class: 'sec-body' }, body));
+  const d = h('details', { class: 'sec', id: `sec-${id}`, dataset: { sec: id }, open }, h('summary', {}, h('span', {}, title)), h('div', { class: 'sec-body' }, body));
   d.addEventListener('toggle', () => { ctx.ui.open[id] = d.open; });
   return d;
 }
@@ -33,15 +34,20 @@ export function buildPanel(ctx, root) {
   const focusPath = active && root.contains(active) ? active.dataset?.path : null;
   const scroll = root.scrollTop;
   ctx.refreshers.clear();
+  // [id, title, shortcut label, body, open by default]
+  const secs = [
+    ['presets', 'Presets', 'Presets', presetsBody, true],
+    ['workspace', 'Workspace', 'Workspace', workspaceSection, true],
+    ['structure', 'Structure', 'Structure', structureBody, true],
+    ['projection', 'Projection and view', 'Projection', projectionBody],
+    ['colour', 'Colour', 'Colour', colourBody],
+    ['motion', 'Motion', 'Motion', motionBody],
+    ['export', 'Export', 'Export', exportSection],
+  ].map(([id, title, label, body, open]) => ({ id, label, el: section(ctx, id, title, body(ctx), open) }));
   root.replaceChildren(
+    sectionNav(ctx, root, secs),
     h('header', { class: 'brand' }, h('h1', {}, 'Reciprocal studio'), h('p', {}, 'Diffraction patterns, computed per pixel, played like an instrument.')),
-    section(ctx, 'presets', 'Presets', presetsBody(ctx), true),
-    section(ctx, 'workspace', 'Workspace', workspaceSection(ctx), true),
-    section(ctx, 'structure', 'Structure', structureBody(ctx), true),
-    section(ctx, 'projection', 'Projection and view', projectionBody(ctx)),
-    section(ctx, 'colour', 'Colour', colourBody(ctx)),
-    section(ctx, 'motion', 'Motion', motionBody(ctx)),
-    section(ctx, 'export', 'Export', exportSection(ctx)),
+    ...secs.map((x) => x.el),
   );
   root.scrollTop = scroll;
   if (focusPath) root.querySelector(`[data-path="${CSS.escape(focusPath)}"]`)?.focus({ preventScroll: true });

@@ -19,7 +19,8 @@ npm run build:pages    # the same, plus a Content-Security-Policy <meta> (the Gi
 npm run dev            # rebuild on change
 npm test               # build + headless checks (Playwright/Chromium) → tests/results.json, shots/
 npm run test:ci        # the CI checks: the existing dist/, no screenshots (run a build first)
-node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, timings, shots
+node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, layout, timings, shots
+node tests/layout.mjs --shots=DIR             # the layout checks alone, with phone / tablet screenshots (2×) in DIR
 node tools/render.mjs --preset decagonal --size 1080 --fps 30 --samples 32   # offline renderer
 ```
 
@@ -40,14 +41,23 @@ at boot, preset 1 loads, and the Workspace panel says what happened.
 | Action | How |
 | --- | --- |
 | Pan | Drag the image. |
-| Rotate | Shift-drag. |
-| Zoom | Mouse wheel. |
+| Rotate | Shift-drag, or twist two fingers. |
+| Zoom | Mouse wheel, or pinch (about the fingers' midpoint). |
 | Move a motif element | Drag it in the real-space inset. |
 | Play / pause | Space. |
 | Undo / redo | Z, Shift+Z (or Ctrl/Cmd+Y). |
 | Add an oscillator (LFO) to a numeric control | Click its ∿ button. |
 | Morph between two states | Motion → A/B morph: store A and B, then move or animate the slider. |
 | Import | Drop `.json`, `.png` or `.zip` files anywhere on the page. |
+| Resize the image (narrow screens) | Drag the grip above the panel, or focus it and use the arrow keys; double-tap it (or Enter) for compact / large. |
+
+**Narrow screens.** In portrait up to 860 px wide (phones, tablets, a pane
+beside a chat) the image and the transport stay pinned at the top and only the
+panel scrolls beneath them. The grip between them sets the image pane to
+25–75 % of the height; the size is kept in localStorage. A row of chips at the
+top of the panel jumps to each section. Landscape phones (up to 500 px high)
+show the image and the panel side by side. Wider screens keep the two-column
+layout.
 
 ## Deployment
 
@@ -132,9 +142,10 @@ src/io/video.js            frame-exact WebCodecs VideoEncoder + webm-muxer
 src/store/workspace.js     IndexedDB stores (sketches, renders, drafts) with an in-memory fallback
 src/presets/presets.js     8 presets
 src/ui/*                   panel (generated from schemas), controls, inset, viewport, transport,
-                           workspace browser, export, dialogs, files (downloads / picker)
+                           layout (narrow screens: pane split, section chips), workspace browser,
+                           export, dialogs, files (downloads / picker)
 tools/render.mjs           offline renderer (Playwright + ffmpeg)
-tests/run.mjs, tests/amendment.mjs, tests/security.mjs, tests/fixtures/state-v1.json
+tests/run.mjs, tests/amendment.mjs, tests/security.mjs, tests/layout.mjs, tests/fixtures/state-v1.json
 docs/PLAN.md, docs/SPEC.md the original plan and v1 spec
 THIRD_PARTY_NOTICES.md     licences of the bundled fflate, webm-muxer and Instrument Sans
 ```
@@ -352,7 +363,8 @@ All deletes are undone from an in-page toast; the page never uses `confirm()`.
   write it at once. A pending write is also made when the page is hidden.
   `workspace.flushDraft()` resolves once the stored draft holds every change;
   the tests wait on it, never on a fixed delay.
-- localStorage holds only `reciprocal-studio/lastSketch`.
+- localStorage holds only `reciprocal-studio/lastSketch` and the narrow
+  layout's image pane size (`reciprocal-studio/paneSize`).
 - If IndexedDB is missing or throws, the same code runs in memory and the
   panel shows "Saving is off…". Quota errors produce a plain message. The
   panel shows storage use (`navigator.storage.estimate`).
@@ -510,11 +522,11 @@ projection it changes the wavelength per channel at a fixed detector distance.
 ## Verification
 
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
-full run: **57/57 checks passed** (43 original, 14 security), with no console
-errors. The same 57/57 pass against the CSP build (`npm run build:pages`), with
-no CSP violations.
+full run: **66/66 checks passed** (43 original, 15 security, 8 layout), with no
+console errors. The same 66/66 pass against the CSP build (`npm run build:pages`),
+with no CSP violations.
 
-- **Build:** one self-contained file of 229 KiB, with no external scripts.
+- **Build:** one self-contained file of 237 KiB, with no external scripts.
 - **Sweep:** 8 presets × 4 colour modes × 4 projections = 128 combinations.
   All compile and render non-blank; the lowest luminance std is 5.9.
 - **Physics** (GPU readback compared with exact answers and with the CPU reference):
@@ -561,6 +573,18 @@ no CSP violations.
   - `tools/render.mjs` rejects non-numeric flags and clamps sizes, fps, frames
     and samples.
   - The CSP hash matches the inline script.
+- **Layout** (`tests/layout.mjs`: Chromium emulating an iPhone 13, a Pixel 7,
+  an iPad in portrait, an iPhone 13 in landscape and a 700 × 900 desktop pane):
+  - The page itself never scrolls; the panel does, and with the panel scrolled
+    to the bottom the canvas is still fully in view.
+  - Dragging the grip resizes the pane; the canvas holds an image in every frame
+    of the drag and re-renders at the new size; the size survives a reload; the
+    arrow keys and a double-tap work.
+  - Every section chip opens its section and brings it into view.
+  - A two-finger pinch (CDP touch events) zooms 2× about the fingers' midpoint,
+    a twist rotates the view, and one undo reverts each gesture.
+  - The landscape phone has the image and the panel side by side, the inset
+    scales and toggles, and the 1280 × 800 desktop layout is unchanged.
 - **Timings:** these are from SwiftShader, which is software WebGL on 4 CPU
   cores; a GPU would be much faster.
   - One sample pass: 3–4 ms at 256², 11–21 ms at 512².
