@@ -2,7 +2,7 @@
 //   node tests/run.mjs            all checks + screenshots into shots/
 //   node tests/run.mjs --no-shots  skip screenshots
 //   node tests/run.mjs --only=amendment,physics   run selected sections
-//     (sweep, physics, loops, amendment, security, timings, shots)
+//     (sweep, physics, loops, amendment, security, layout, timings, shots)
 // Run it against either build: npm run build (default) or npm run build:pages (with CSP).
 // Writes tests/results.json. Exit code 1 if any check fails.
 
@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { amendmentChecks } from './amendment.mjs';
 import { securityChecks } from './security.mjs';
+import { layoutChecks } from './layout.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -330,6 +331,7 @@ if (run('amendment')) await amendmentChecks({ browser, page, check, results, roo
 
 // ---- 5b. security review regressions (imports, sanitiser, boot fallback, zips, CSP) ------------
 if (run('security')) await securityChecks({ browser, check, results, root, distFile });
+if (run('layout')) await layoutChecks({ browser, check, results, distFile }); // phones, tablet, narrow pane
 
 // ---- 6. timings (software rendering!) -----------------------------------------------
 if (run('timings')) {

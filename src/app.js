@@ -40,6 +40,12 @@ export class App {
 
   invalidate() { this.dirty = true; this.request(); }
   request() { if (!this.rafId) this.rafId = requestAnimationFrame((t) => this.tick(t)); }
+  /** Draw at once instead of at the next frame: a canvas resize clears it, and the frame painted next would be blank. */
+  drawNow() {
+    if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = 0; }
+    this.dirty = true;
+    this.tick(performance.now());
+  }
 
   setTime(t) {
     const L = this.loop;

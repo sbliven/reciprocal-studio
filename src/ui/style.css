@@ -60,12 +60,69 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 #panel { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 4px 18px 48px; scrollbar-color: #34343c transparent; }
 
-@media (max-width: 860px) {
-  #app { display: block; height: auto; }
-  #stage { padding: 10px; }
-  #frame { flex: none; height: min(calc(100vw - 20px), 84vh); }
-  #panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; padding: 4px 14px 48px; }
+#grip, .jump { display: none; }
+
+/* ---- narrow layouts: the image pane stays put, only the panel scrolls ----
+   Stacked (portrait up to 860 px, also a pane beside a chat): pane, grip, panel in rows; the pane
+   height --pane is set by layout.js (25–75 % of the height). Keep the query in step with STACKED there. */
+@media (max-width: 860px) and (orientation: portrait), (max-width: 640px) and (min-height: 501px) {
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  #app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--pane, calc(min(100vw - 16px, 45vh) + 70px)) auto minmax(0, 1fr);
+    height: 100vh; height: 100dvh;
+  }
+  #stage { padding: 8px 8px 10px; gap: 6px; overflow: hidden; }
+  #panel { border-left: 0; }
+  #grip {
+    display: grid; place-items: center; position: relative; z-index: 3; height: 24px;
+    background: var(--panel); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0;
+    cursor: row-resize; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  #grip::before { content: ''; position: absolute; inset: -10px 0; } /* 44 px touch target */
+  #grip::after { content: ''; width: 40px; height: 4px; border-radius: 2px; background: #4a4a53; transition: background-color 0.15s, width 0.15s; }
+  #grip:focus-visible::after { background: var(--muted); }
+  @media (hover: hover) { #grip:hover::after { background: var(--muted); } }
+  #grip.dragging::after { background: var(--accent); width: 56px; }
+  #grip:focus-visible { outline-offset: -2px; border-radius: 16px 16px 4px 4px; }
 }
+/* Landscape phones: side by side, each scrolling on its own; no grip. */
+@media (orientation: landscape) and (max-height: 500px) {
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  #app { grid-template-columns: minmax(320px, 1fr) minmax(0, 500px); height: 100vh; height: 100dvh; }
+  #stage { padding: 8px 10px 4px; gap: 4px; }
+  .stat { display: none; }
+}
+@media (max-width: 860px) and (orientation: portrait), (max-width: 640px) and (min-height: 501px), (orientation: landscape) and (max-height: 500px) {
+  /* scroll-padding: focus scrolling keeps controls clear of the sticky chips */
+  #panel { padding: 0 14px calc(40px + env(safe-area-inset-bottom)); overscroll-behavior: contain; scroll-padding-top: 60px; }
+  #inset { left: 8px; bottom: 8px; width: clamp(min(72px, 34%), 27%, 210px); border-radius: 8px; }
+  #transport { gap: 10px; }
+  .brand { padding: 14px 0 10px; }
+  .brand h1 { font-size: 18px; }
+  /* section shortcuts, sticky at the top of the panel */
+  .jump {
+    display: block; position: sticky; top: 0; z-index: 2; margin: 0 -14px; background: var(--panel);
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .jump-row {
+    position: relative; display: flex; gap: 6px; padding: 10px 14px 8px; overflow-x: auto; overscroll-behavior-x: contain;
+    scrollbar-width: none; --fade-l: #000; --fade-r: #000;
+  }
+  .jump-row::-webkit-scrollbar { display: none; }
+  .jump-row.more-l { --fade-l: transparent; }
+  .jump-row.more-r { --fade-r: transparent; }
+  .jump-row.more-l, .jump-row.more-r {
+    -webkit-mask-image: linear-gradient(to right, var(--fade-l), #000 36px, #000 calc(100% - 36px), var(--fade-r));
+    mask-image: linear-gradient(to right, var(--fade-l), #000 36px, #000 calc(100% - 36px), var(--fade-r));
+  }
+  .jump-chip {
+    flex: none; min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 14px; color: var(--muted);
+    background: var(--field); -webkit-tap-highlight-color: transparent;
+  }
+  .jump-chip[aria-current='true'] { color: var(--text); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+}
+@media (prefers-reduced-motion: reduce) { #grip::after { transition: none; } }
 
 /* ---- transport ---- */
 #transport { display: flex; align-items: center; gap: 12px; min-height: 48px; }
@@ -185,7 +242,7 @@ label.inline { color: var(--muted); font-size: 14px; display: flex; gap: 8px; al
 #overlay[hidden] { display: none; }
 .backdrop { position: absolute; inset: 0; background: rgba(4, 4, 6, 0.72); }
 .dialog {
-  position: relative; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto;
+  position: relative; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
 }
 .dialog.wide { width: min(940px, calc(100vw - 24px)); }
