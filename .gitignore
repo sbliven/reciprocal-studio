@@ -1,0 +1,8 @@
+node_modules/
+shots/
+renders/
+out/
+tests/results.json
+tests/results-partial.json
+*.log
+dist/

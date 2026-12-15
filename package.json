@@ -1,0 +1,22 @@
+{
+  "name": "reciprocal-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reciprocal studio: analytic diffraction-pattern art instrument (WebGL2).",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:pages": "node build.mjs --csp",
+    "dev": "node build.mjs --watch",
+    "test": "node build.mjs && node tests/run.mjs",
+    "test:ci": "node tests/run.mjs --no-shots",
+    "render": "node tools/render.mjs"
+  },
+  "devDependencies": {
+    "@fontsource/instrument-sans": "^5.3.1",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "webm-muxer": "^5.1.4"
+  }
+}
