@@ -103,6 +103,18 @@ export async function securityChecks({ browser, check, results, root, distFile }
     };
     r.onerror = () => rej(r.error);
   }), [store, rec]);
+  // The page autosaves its draft. Never sleep for it (on a busy runner a write can take seconds): wait for the
+  // page's own pending write to commit (workspace.flushDraft), and read back what storage holds.
+  const flushed = (page, what) => timeout(page.evaluate(() => window.reciprocal.workspace.flushDraft()), 20000, `${what}: the page's draft write`);
+  const draftIsState = (page) => page.evaluate(() => new Promise((res, rej) => {
+    const r = indexedDB.open('reciprocal-studio');
+    r.onsuccess = () => {
+      const q = r.result.transaction('drafts').objectStore('drafts').get('draft');
+      q.onsuccess = () => { r.result.close(); res(JSON.stringify(q.result?.state) === JSON.stringify(window.reciprocal.getState())); };
+      q.onerror = () => rej(q.error);
+    };
+    r.onerror = () => rej(r.error);
+  }));
   const base = presetState(0);
 
   try {
@@ -192,11 +204,12 @@ export async function securityChecks({ browser, check, results, root, distFile }
         const imp = await timeout(W((b) => window.reciprocal.workspace.import('bad.json', b), b64(json({ format: 'reciprocal-sketch', sketch: { name }, state: s }))), 30000, name);
         const ms = Date.now() - t0;
         const a = await probe(page);
-        await page.waitForTimeout(1200); // the draft autosaves 0.7 s after a change
+        await flushed(page, name);
+        const saved = await draftIsState(page);
         await page.reload();
         await ready(page, 30000);
         const b = await probe(page);
-        out.badStates.push({ name, imported: imp.sketches, ms, loaded: ok(a.state), afterReload: ok(b.state), panel: [a.panel, b.panel], err: a.err || b.err });
+        out.badStates.push({ name, imported: imp.sketches, ms, loaded: ok(a.state), saved, afterReload: ok(b.state), panel: [a.panel, b.panel], err: a.err || b.err });
       }
       // the same values through the other entry paths: setState, paste dialog, a raw draft or workspace record from an older build
       const bad = clone(base);
@@ -208,7 +221,7 @@ export async function securityChecks({ browser, check, results, root, distFile }
       const viaPaste = (await probe(page)).state;
       await idbPut(page, 'sketches', { id: 's_rawrecord1', name: 'raw', notes: '', tags: 'not-an-array', created: null, modified: '2999-01-01', state: bad, thumb: null });
       const viaRecord = await W(async () => { await window.reciprocal.workspace.open('s_rawrecord1'); return window.reciprocal.getState(); });
-      await page.waitForTimeout(1200); // let the page's own draft write land first
+      await flushed(page, 'open a raw record'); // the page's own draft write lands first
       await idbPut(page, 'drafts', { id: 'draft', time: 'x', doc: { id: null, name: { toString: 1 } }, state: bad });
       await page.reload();
       await ready(page, 30000);
@@ -216,14 +229,14 @@ export async function securityChecks({ browser, check, results, root, distFile }
       const all = (s) => cases.every(([, , ok]) => ok(s));
       out.entryPaths = { setState: all(viaSetState), paste: all(viaPaste), record: all(viaRecord), draft: all(viaDraft.state), draftProblem: viaDraft.problem };
       check('security 2: each malformed state (amp "x", colour "red", n: 27, huge playSamples, export settings, arrays/strings/types) imports without crashing, is sanitised, and survives a reload',
-        out.badStates.every((c) => c.imported === 1 && c.loaded && c.afterReload && c.panel.every((n) => n === 7) && !c.err && c.ms < 20000), out.badStates);
+        out.badStates.every((c) => c.imported === 1 && c.loaded && c.saved && c.afterReload && c.panel.every((n) => n === 7) && !c.err && c.ms < 20000), out.badStates);
       check('security 2: the same values are sanitised through setState, the paste dialog, a raw workspace record and a raw draft',
         out.entryPaths.setState && out.entryPaths.paste && out.entryPaths.record && out.entryPaths.draft && !viaDraft.problem && viaDraft.panel === 7, out.entryPaths);
       // export UI shows the real (sanitised) value, not the first option
       const sel = await W(() => document.querySelector('[data-path="output.still.size"]').value);
 
       // boot fallback: a draft this build cannot read at all (a BigInt does not survive JSON) → preset 1, notice, draft kept aside
-      await page.waitForTimeout(1200);
+      await flushed(page, 'boot fallback'); // nothing the page writes may land after the broken draft
       await idbPut(page, 'drafts', { id: 'draft', time: 0, doc: { id: null, name: 'broken' }, state: clone(base), bigint: true });
       await page.reload();
       await ready(page, 30000);
@@ -261,7 +274,8 @@ export async function securityChecks({ browser, check, results, root, distFile }
         await page.waitForSelector('#overlay h2', { timeout: 5000 }).catch(() => {});
         detail = await W2(() => ({ title: document.querySelector('#overlay h2')?.textContent, renders: [...document.querySelectorAll('#overlay ul.renders li')].map((li) => li.textContent.slice(0, 60)) }));
         await page.click('#overlay .row.end button.danger:has-text("Delete")', { timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        // the card goes once the delete has committed (the check below reads storage itself)
+        await page.waitForSelector('.cards [data-id="s_oddmeta001"]', { state: 'detached', timeout: 20000 }).catch(() => {});
       }
       const listed = (await W2(() => window.reciprocal.workspace.list())).map((r) => r.id);
       const leftRenders = (await W2(() => window.reciprocal.workspace.renders())).filter((r) => r.sketchId === 's_oddmeta001').length;

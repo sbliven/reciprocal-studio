@@ -64,7 +64,13 @@ class IDBWorkspace {
   putRender(rec) { return this.run('renders', 'readwrite', (r) => req(r.put(rec))).then(() => rec); }
   async deleteRender(id) { return this.run('renders', 'readwrite', async (r) => { const rec = await req(r.get(id)); r.delete(id); return rec; }); }
   getDraft() { return this.run('drafts', 'readonly', (d) => req(d.get('draft'))); }
-  putDraft(draft) { return this.run('drafts', 'readwrite', (d) => req(d.put({ ...draft, id: 'draft' }))); }
+  putDraft(draft) {
+    return this.run('drafts', 'readwrite', (d) => {
+      const done = req(d.put({ ...draft, id: 'draft' }));
+      d.transaction.commit?.(); // commit without waiting for the reply: helps a write made as the page goes away
+      return done;
+    });
+  }
   /** Keep a draft that could not be opened under its own key (it is not deleted), so boot no longer loads it. */
   setAsideDraft(draft) {
     return this.run('drafts', 'readwrite', (d) => { d.put({ ...draft, id: `aside-${new Date().toISOString()}` }); d.delete('draft'); });

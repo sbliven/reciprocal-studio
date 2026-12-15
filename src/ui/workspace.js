@@ -1,4 +1,4 @@
-// Workspace: the working document (ctx.doc + the store), its debounced draft,
+// Workspace: the working document (ctx.doc + the store), its autosaved draft,
 // and the browser-local library of sketches and their renders. Browse, search,
 // open, save, save as new, duplicate, rename, annotate, delete (undo toast),
 // export and import (picker or drag-and-drop).
@@ -75,31 +75,74 @@ export async function attachWorkspace(ctx, { ws, draft, last, hot }) {
 
 /** Page-wide workspace listeners: flush the draft when the page is hidden; drag-and-drop import. */
 export function listenWorkspace(ctx) {
-  const flush = () => { if (ctx.draftTimer) { clearTimeout(ctx.draftTimer); writeDraft(ctx); } };
+  // Best effort: the browser may tear the page down before this write commits, which is why
+  // actions that replace the document do not wait for the debounce (writeDraftNow).
+  const flush = () => { if (draftQueue(ctx).timer) writeDraft(ctx); };
   window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
   setupDrop(ctx);
 }
 
 // ---- working document and draft ------------------------------------------------------
+// The draft is the working document as stored in browser storage. Continuous edits (a slider
+// drag, a wheel zoom) write it DRAFT_MS after the last change. An action that replaces the
+// document or its sketch link (open, import, preset, paste, setState, undo/redo, save, rename,
+// delete) writes it at once. ctx.draft holds the pending debounce timer, a write queued for the
+// end of the current script (so a replace and the doc change that follows it make one write),
+// and the latest write. IndexedDB runs readwrite transactions on one store in the order they
+// were created, so once the latest write has committed, every earlier one has too.
 
-export function onStoreChange(ctx) {
+const DRAFT_MS = 700;
+const draftQueue = (ctx) => ctx.draft || (ctx.draft = { timer: 0, soon: null, last: null });
+
+export function onStoreChange(ctx, info = {}) {
   if (!ctx.doc) return;
   ctx.doc.dirty = true;
-  scheduleDraft(ctx);
+  if (info.replaced) writeDraftNow(ctx); else scheduleDraft(ctx);
 }
 
+/** Debounced draft write, for continuous edits. */
 export function scheduleDraft(ctx) {
-  clearTimeout(ctx.draftTimer);
-  ctx.draftTimer = setTimeout(() => writeDraft(ctx), 700);
+  const q = draftQueue(ctx);
+  clearTimeout(q.timer);
+  q.timer = setTimeout(() => writeDraft(ctx), DRAFT_MS);
 }
 
-async function writeDraft(ctx) {
-  ctx.draftTimer = 0;
+/** Write the draft now (after the current script, so the doc metadata set right after a replace is included). */
+export function writeDraftNow(ctx) {
+  const q = draftQueue(ctx);
+  clearTimeout(q.timer);
+  q.timer = 0;
+  if (!q.soon) q.soon = Promise.resolve().then(() => { q.soon = null; return writeDraft(ctx); });
+  return q.soon;
+}
+
+/**
+ * Resolves once every change made so far is in the stored draft: a pending debounced write is
+ * made now. Rejects if the latest write failed (the panel shows the same message).
+ */
+export async function flushDraft(ctx) {
+  const q = draftQueue(ctx);
+  if (q.timer) writeDraftNow(ctx);
+  await q.soon;
+  await q.last;
+  if (ctx.wsView.draftError) throw new Error(`Draft not saved: ${ctx.wsView.draftError}`);
+}
+
+function writeDraft(ctx) {
+  const q = draftQueue(ctx);
+  clearTimeout(q.timer);
+  q.timer = 0;
+  q.last = putDraft(ctx);
+  return q.last;
+}
+
+async function putDraft(ctx) {
   const d = ctx.doc;
   const json = JSON.stringify(ctx.store.state);
   d.dirty = json !== d.savedJSON;
   try {
+    // the transaction is created before the first await, so writes reach storage in call order
     await ctx.ws.putDraft({
       saved: iso(), schemaVersion: STATE_VERSION, engine: BUILD, time: ctx.app.time,
       doc: { id: d.id, name: d.name, notes: d.notes, tags: d.tags, created: d.created }, state: JSON.parse(json),
@@ -126,7 +169,7 @@ function setDoc(ctx, rec) {
     created: m?.created ?? null, savedJSON: JSON.stringify(ctx.store.state), dirty: false,
   };
   if (rec) prefs.set('lastSketch', rec.id);
-  scheduleDraft(ctx);
+  writeDraftNow(ctx);
   ctx.rebuild();
 }
 
@@ -142,7 +185,7 @@ export function startNewDoc(ctx, state, label, { quiet = false } = {}) {
 function restoreDoc(ctx, prev) {
   ctx.store.replace(prev.state);
   ctx.doc = prev.doc;
-  scheduleDraft(ctx);
+  writeDraftNow(ctx);
   ctx.rebuild();
 }
 
@@ -228,7 +271,7 @@ async function duplicateSketch(ctx, id) {
 async function deleteSketch(ctx, id) {
   const removed = await ctx.ws.deleteSketch(id);
   const wasCurrent = ctx.doc.id === id;
-  if (wasCurrent) { ctx.doc.id = null; ctx.doc.dirty = true; ctx.doc.savedJSON = null; scheduleDraft(ctx); }
+  if (wasCurrent) { ctx.doc.id = null; ctx.doc.dirty = true; ctx.doc.savedJSON = null; writeDraftNow(ctx); }
   await refreshList(ctx);
   ctx.rebuild();
   const n = removed.renders.length;
@@ -237,7 +280,7 @@ async function deleteSketch(ctx, id) {
       label: 'Undo',
       fn: () => guard(ctx, async () => {
         await ctx.ws.restore(removed);
-        if (wasCurrent && !ctx.doc.id) { ctx.doc.id = id; ctx.doc.savedJSON = JSON.stringify(normalizeState(removed.sketch.state)); scheduleDraft(ctx); }
+        if (wasCurrent && !ctx.doc.id) { ctx.doc.id = id; ctx.doc.savedJSON = JSON.stringify(normalizeState(removed.sketch.state)); writeDraftNow(ctx); }
         await refreshList(ctx);
         ctx.rebuild();
         ctx.toast('Restored.');
@@ -258,7 +301,7 @@ async function updateRecord(ctx, id, patch) {
   await ctx.ws.putSketch(rec);
   if (ctx.doc.id === id) {
     for (const k of ['name', 'notes', 'tags']) if (has(k)) ctx.doc[k] = rec[k];
-    scheduleDraft(ctx);
+    writeDraftNow(ctx);
   }
   await refreshList(ctx);
   return rec;
@@ -407,7 +450,7 @@ export function workspaceSection(ctx) {
     onchange: () => guard(ctx, async () => {
       const name = nameIn.value.trim() || 'Untitled';
       ctx.doc.name = name;
-      if (ctx.doc.id) { await updateRecord(ctx, ctx.doc.id, { name }); ctx.toast(`Renamed to “${name}”.`); } else scheduleDraft(ctx);
+      if (ctx.doc.id) { await updateRecord(ctx, ctx.doc.id, { name }); ctx.toast(`Renamed to “${name}”.`); } else writeDraftNow(ctx);
     }),
   });
   const save = h('button', { type: 'button', class: 'primary', onclick: () => guard(ctx, async () => { const r = await saveSketch(ctx); ctx.toast(`Saved “${r.name}”.`); }) }, 'Save');
@@ -655,6 +698,8 @@ export function workspaceAPI(ctx) {
     exportSketch: async (id) => { const r = await getSketch(ctx.ws, id); return b64(new TextEncoder().encode(JSON.stringify(sketchDoc(r, r.state)))); },
     exportRender: async (id) => { const r = await ctx.ws.getRender(id); return { file: r.file, media: b64(await blobBytes(r.blob)), bundle: b64(await blobBytes(await bundleBlob(r))) }; },
     exportWorkspace: async ({ includeRenders = false } = {}) => b64(await blobBytes(await workspaceBlob(ctx, includeRenders))),
+    /** Resolves once the stored draft holds every change made so far (rejects if it could not be saved). */
+    flushDraft: () => flushDraft(ctx),
   };
 }
 

@@ -104,7 +104,7 @@ async function start(data = {}) {
   store.subscribe((info) => {
     if (info.structural) ctx.rebuild();
     else for (const r of ctx.refreshers) r();
-    onStoreChange(ctx);
+    onStoreChange(ctx, info);
   });
   app.on('eval', () => inset.draw());
   app.on('error', (e) => {
