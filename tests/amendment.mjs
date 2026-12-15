@@ -65,9 +65,13 @@ async function boot(browser, distFile, { init, errors, viewport = { width: 1280,
   return { context, page };
 }
 
-const openSection = (page, title) => page.evaluate((t) => {
-  document.querySelectorAll('details.sec').forEach((d) => { if (d.querySelector('summary').textContent.trim().startsWith(t)) d.open = true; });
-}, title);
+/** Open a panel section as a user does (a click on its summary), then wait until its body shows. */
+async function openSection(page, title) {
+  const summary = page.locator('#panel > details.sec > summary', { hasText: title });
+  const sec = summary.locator('xpath=..');
+  if (!(await sec.evaluate((d) => d.open))) await summary.click();
+  await sec.locator('.sec-body').waitFor({ state: 'visible' });
+}
 
 export async function amendmentChecks({ browser, page, check, results, root, distFile }) {
   const out = (results.amendment = {});
@@ -294,14 +298,15 @@ export async function amendmentChecks({ browser, page, check, results, root, dis
     const rr3 = await W((id) => window.reciprocal.workspace.renders(id), savedId);
     const l3 = await W(() => window.reciprocal.workspace.list());
     // drag-and-drop a sketch .json onto the page
-    const dropped = await W(async (text) => {
+    const n0 = (await W(() => window.reciprocal.workspace.list())).length, doc0 = await W(() => window.reciprocal.workspace.status().doc.id);
+    await W((text) => {
       const dt = new DataTransfer();
       dt.items.add(new File([text], 'dropped.json', { type: 'application/json' }));
-      const n0 = (await window.reciprocal.workspace.list()).length;
       window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, cancelable: true, bubbles: true }));
-      for (let i = 0; i < 100; i++) { await new Promise((r) => setTimeout(r, 50)); if ((await window.reciprocal.workspace.list()).length > n0) break; }
-      return { n0, n1: (await window.reciprocal.workspace.list()).length, opened: window.reciprocal.workspace.status().doc.name };
     }, readFileSync(sketchJSON, 'utf8').replace(savedId, 's_dropped0001'));
+    // the drop is handled asynchronously and ends by opening the imported sketch: wait for that (a failed drop fails the check below)
+    await pb.waitForFunction((id) => window.reciprocal.workspace.status().doc.id !== id, doc0, { timeout: 60000 }).catch(() => {});
+    const dropped = await W(async (n) => ({ n0: n, n1: (await window.reciprocal.workspace.list()).length, opened: window.reciprocal.workspace.status().doc.name }), n0);
     const vb = await W((b) => window.reciprocal.workspace.import('video-bundle.zip', b), readFileSync(videoBundle).toString('base64'));
     out.imports = { workspaceZip: [r1.sketches, r1.renders], ids: l1.map((s) => s.id), again: l2.map((s) => s.name), png: [r3.sketches, r3.renders], dropped, videoBundle: [vb.sketches, vb.renders] };
     check('import into a fresh workspace: workspace .zip keeps ids and names; importing it again adds "(copy)"; a PNG attaches to its existing sketch; drag-and-drop works',

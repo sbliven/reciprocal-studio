@@ -134,8 +134,7 @@ export async function securityChecks({ browser, check, results, root, distFile }
         await page.locator('ul.renders li', { hasText: alt }).locator('button', { hasText: 'View' }).click();
         const src = await page.locator(`.viewer img[alt^="${alt}"]`).getAttribute('src');
         const tab = await context.newPage();
-        await tab.goto(src);
-        await tab.waitForTimeout(300);
+        await tab.goto(src); // resolves on load: a script in the document would have run by then
         const r = { src: src.slice(0, 5), title: await tab.title(), contentType: await tab.evaluate(() => document.contentType) };
         await tab.close();
         await page.keyboard.press('Escape');
@@ -207,7 +206,7 @@ export async function securityChecks({ browser, check, results, root, distFile }
         await flushed(page, name);
         const saved = await draftIsState(page);
         await page.reload();
-        await ready(page, 30000);
+        await ready(page);
         const b = await probe(page);
         out.badStates.push({ name, imported: imp.sketches, ms, loaded: ok(a.state), saved, afterReload: ok(b.state), panel: [a.panel, b.panel], err: a.err || b.err });
       }
@@ -224,7 +223,7 @@ export async function securityChecks({ browser, check, results, root, distFile }
       await flushed(page, 'open a raw record'); // the page's own draft write lands first
       await idbPut(page, 'drafts', { id: 'draft', time: 'x', doc: { id: null, name: { toString: 1 } }, state: bad });
       await page.reload();
-      await ready(page, 30000);
+      await ready(page);
       const viaDraft = await probe(page);
       const all = (s) => cases.every(([, , ok]) => ok(s));
       out.entryPaths = { setState: all(viaSetState), paste: all(viaPaste), record: all(viaRecord), draft: all(viaDraft.state), draftProblem: viaDraft.problem };
@@ -239,14 +238,14 @@ export async function securityChecks({ browser, check, results, root, distFile }
       await flushed(page, 'boot fallback'); // nothing the page writes may land after the broken draft
       await idbPut(page, 'drafts', { id: 'draft', time: 0, doc: { id: null, name: 'broken' }, state: clone(base), bigint: true });
       await page.reload();
-      await ready(page, 30000);
+      await ready(page);
       const fb = await probe(page);
       const drafts = await W(() => new Promise((res) => {
         const r = indexedDB.open('reciprocal-studio');
         r.onsuccess = () => { const q = r.result.transaction('drafts').objectStore('drafts').getAll(); q.onsuccess = () => { r.result.close(); res(q.result.map((d) => [d.id, typeof d.state?.view?.zoom])); }; };
       }));
       await page.reload();
-      await ready(page, 30000);
+      await ready(page);
       const again = await probe(page);
       out.bootFallback = { name: fb.state.name, problem: fb.problem, drafts, nextBoot: { name: again.state.name, problem: again.problem }, exportSelect: sel };
       check('security 2: boot never bricks — a draft that cannot be opened is set aside (kept under its own key), preset 1 loads with a notice, the next boot is normal',
@@ -265,15 +264,15 @@ export async function securityChecks({ browser, check, results, root, distFile }
       const W2 = (fn, arg) => page.evaluate(fn, arg);
       await W2(() => localStorage.setItem('reciprocal-studio/lastSketch', '"s_oddmeta001"'));
       await page.reload();
-      await ready(page, 30000);
+      await ready(page);
       const oddBoot = await probe(page);
       const cardText = await W2(() => document.querySelector('.cards [data-id="s_oddmeta001"]')?.textContent ?? null);
       let detail = null;
       if (cardText !== null) {
         await page.click('.cards [data-id="s_oddmeta001"]');
-        await page.waitForSelector('#overlay h2', { timeout: 5000 }).catch(() => {});
+        await page.waitForSelector('#overlay h2').catch(() => {});
         detail = await W2(() => ({ title: document.querySelector('#overlay h2')?.textContent, renders: [...document.querySelectorAll('#overlay ul.renders li')].map((li) => li.textContent.slice(0, 60)) }));
-        await page.click('#overlay .row.end button.danger:has-text("Delete")', { timeout: 5000 }).catch(() => {});
+        await page.click('#overlay .row.end button.danger:has-text("Delete")').catch(() => {});
         // the card goes once the delete has committed (the check below reads storage itself)
         await page.waitForSelector('.cards [data-id="s_oddmeta001"]', { state: 'detached', timeout: 20000 }).catch(() => {});
       }

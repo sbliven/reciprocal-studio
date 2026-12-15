@@ -20,11 +20,49 @@ import { sectionNav } from './layout.js';
 const find = (schema, key) => schema.find((p) => p.key === key);
 const fmt3 = (x) => (Number.isFinite(x) ? String(+x.toPrecision(3)) : '?');
 
+// Which sections are open: the live panel is the authority. A section opens or closes at once (a
+// summary click, a section chip, `details.open = …`), but its `toggle` event comes in a later task,
+// so a rebuild in between must not wait for it: buildPanel reads the state back from the DOM first.
+// ctx.ui.open keeps it for the next build (and the first build's defaults).
 function section(ctx, id, title, body, defOpen = false) {
   const open = ctx.ui.open[id] ?? defOpen;
   const d = h('details', { class: 'sec', id: `sec-${id}`, dataset: { sec: id }, open }, h('summary', {}, h('span', {}, title)), h('div', { class: 'sec-body' }, body));
-  d.addEventListener('toggle', () => { ctx.ui.open[id] = d.open; });
+  // a section a rebuild has replaced may still deliver a queued toggle event: it no longer counts
+  d.addEventListener('toggle', () => { if (d.isConnected) ctx.ui.open[id] = d.open; });
   return d;
+}
+
+/** Record the open state of the sections now in the panel. */
+function readOpen(ctx, root) {
+  for (const d of root.querySelectorAll(':scope > details.sec[data-sec]')) ctx.ui.open[d.dataset.sec] = d.open;
+}
+
+// The view stays still across a rebuild, as the browser's own scroll anchoring keeps it when content
+// changes: the first element at the top of the view (under the section chips) keeps its place, even if
+// content above it changed height. It is found again by its position in the tree. Nothing is scrolled
+// when nothing moved, so a smooth scroll in progress (after a section chip) carries on.
+function viewAnchor(root) {
+  const top = root.getBoundingClientRect().top + (root.querySelector(':scope > .jump')?.offsetHeight || 0);
+  const path = [], ys = [];
+  for (let node = root; path.length < 8;) {
+    const kids = [...node.children];
+    const i = kids.findIndex((c) => c.getBoundingClientRect().bottom > top);
+    if (i < 0) break;
+    node = kids[i];
+    path.push(i);
+    ys.push(node.getBoundingClientRect().top);
+    if (ys[ys.length - 1] >= top) break; // starts in view: the anchor; else it straddles the top edge: look inside
+  }
+  return path.length ? { path, ys } : null;
+}
+function keepView(root, scroll, anchor) {
+  if (root.scrollTop !== scroll) root.scrollTop = scroll;
+  if (!anchor) return;
+  let node = root, k = -1;
+  while (k + 1 < anchor.path.length && node.children[anchor.path[k + 1]]) node = node.children[anchor.path[++k]];
+  if (k < 0) return;
+  const dy = node.getBoundingClientRect().top - anchor.ys[k];
+  if (Math.abs(dy) >= 1) root.scrollTop += dy;
 }
 
 const group = (title, ...body) => h('div', { class: 'grp', role: 'group', 'aria-label': title }, h('h3', {}, title), body);
@@ -32,7 +70,8 @@ const group = (title, ...body) => h('div', { class: 'grp', role: 'group', 'aria-
 export function buildPanel(ctx, root) {
   const active = document.activeElement;
   const focusPath = active && root.contains(active) ? active.dataset?.path : null;
-  const scroll = root.scrollTop;
+  const scroll = root.scrollTop, anchor = viewAnchor(root);
+  readOpen(ctx, root);
   ctx.refreshers.clear();
   // [id, title, shortcut label, body, open by default]
   const secs = [
@@ -49,7 +88,7 @@ export function buildPanel(ctx, root) {
     h('header', { class: 'brand' }, h('h1', {}, 'Reciprocal studio'), h('p', {}, 'Diffraction patterns, computed per pixel, played like an instrument.')),
     ...secs.map((x) => x.el),
   );
-  root.scrollTop = scroll;
+  keepView(root, scroll, anchor);
   if (focusPath) root.querySelector(`[data-path="${CSS.escape(focusPath)}"]`)?.focus({ preventScroll: true });
 }
 

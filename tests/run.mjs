@@ -4,18 +4,18 @@
 //   node tests/run.mjs --only=amendment,physics   run selected sections
 //     (sweep, physics, loops, amendment, security, layout, timings, shots)
 // Run it against either build: npm run build (default) or npm run build:pages (with CSP).
+// RECIPROCAL_THROTTLE=4 node tests/run.mjs --no-shots   the same with every page's CPU slowed 4×
+//   (a slow CI runner; see tests/browser.mjs).
 // Writes tests/results.json. Exit code 1 if any check fails.
 
-import { createRequire } from 'node:module';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { amendmentChecks } from './amendment.mjs';
 import { securityChecks } from './security.mjs';
 import { layoutChecks } from './layout.mjs';
+import { launch, THROTTLE } from './browser.mjs';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distFile = path.join(root, 'dist/index.html');
 const shotsDir = path.join(root, 'shots');
@@ -23,7 +23,6 @@ const args = process.argv.slice(2);
 const doShots = !args.includes('--no-shots');
 const only = args.find((a) => a.startsWith('--only='))?.slice(7); // e.g. --only=amendment,physics
 const run = (name) => !only || only.split(',').includes(name);
-const LAUNCH = { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] };
 
 const results = { checks: [], sweep: [], physics: {}, timings: {}, shots: [] };
 let failed = 0;
@@ -45,7 +44,8 @@ function check(name, ok, detail = {}) {
   check('title followed by claude:search meta, viewport meta present', titleThenMeta && /name="viewport" content="width=device-width/.test(html));
 }
 
-const browser = await chromium.launch(LAUNCH);
+if (THROTTLE > 1) console.log(`CPU throttled ${THROTTLE}× on every page (RECIPROCAL_THROTTLE)`);
+const browser = await launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 const consoleErrors = [];
 page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 400)); });
@@ -363,7 +363,7 @@ if (doShots && run('shots')) {
         R.setTime(frac * R.getState().motion.loop);
       }, { id: p.id, frac });
       await page.waitForFunction(() => window.reciprocal.info().samples >= 32, null, { timeout: 120000 });
-      await page.waitForTimeout(100);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); // that image on screen
       const file = path.join(shotsDir, `${i + 1}-${p.id}-${tag}.png`);
       await page.screenshot({ path: file });
       results.shots.push(path.relative(root, file));
