@@ -3,6 +3,9 @@
 //   projection — detector pixel (u, v) → q ∈ ℝ³
 //     glsl:  vec4 project(vec2 uv, float m)   // returns (q.xyz, mask); m = dispersion factor
 //     cpu(uv, m, p) → [qx, qy, qz, mask]       // JS mirror, used by tests / cpuIntensity
+//     recip(p) → [decoration]                  // optional, reciprocal-space inset; in the projection
+//       frame (beam along +z): {type:'sphere', centre, radius} | {type:'arrow', from, to, label?}
+//       | {type:'point', q, label?}. The surface itself is always sampled from cpu().
 //
 //   structure — lattice amplitude for one component (the motif sum is shared engine code)
 //     glsl:  vec2 lattice$$(vec3 ql)            // complex amplitude; $$ = instance suffix
@@ -10,6 +13,14 @@
 //     derive(p, memo) → { name: {type, value} }  // extra CPU-computed uniforms (optional);
 //                                                 // memo(key, make) caches pure results — modules keep no state
 //     cell(p) → 3×3 row-major matrix A           // fractional → Cartesian (null = Cartesian motif)
+//     recip(p, d, view) → content                // optional, reciprocal-space inset (src/physics/recip.js).
+//       view = {T, radius, toLab(v), nodes, rods}: component→lab map and budgets; draw what lies
+//       within `radius` (lab |q|) of the origin. All vectors in the component frame (ql):
+//       content = { labels?: [3 strings], basis?: 3×3 (columns = basis arrows; default A^−T),
+//                   nodes?: [{q, hkl?, w?}], rods?: [{q, dir, hkl?, w?}],
+//                   reach?: number (beyond this distance from the surface nothing glows),
+//                   profile?(dql, node) → [0, 1] (the node's own peak at offset dql) }
+//       Without the hook only the basis arrows are drawn.
 //
 //   colour — two-stage colour mode
 //     encode:  vec4 encode(vec2 A[3])            // per sample, linear, averaged over samples

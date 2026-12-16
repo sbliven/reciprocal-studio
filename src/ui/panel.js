@@ -2,7 +2,7 @@
 // structural changes (module/type switches, presets, undo); value changes only
 // refresh the bound controls.
 
-import { h } from './dom.js';
+import { h, nextId } from './dom.js';
 import { paramControl, numberControl, selectControl, colorControl, toggleControl, button } from './controls.js';
 import { listModules, getModule } from '../modules/index.js';
 import {
@@ -191,13 +191,24 @@ function projectionBody(ctx) {
     mod.params.map((p) => paramControl(ctx, `projection.params.${mod.id}.${p.key}`, p, { structural: false })),
     group('Beam', v('dispersion'), v('yaw'), v('pitch'), v('beamStop')),
     group('View', v('zoom'), v('panX'), v('panY'), v('rot'),
-      h('div', { class: 'row' },
-        selectControl(ctx, 'view.aspect', { label: 'Image shape', options: [['square', 'Square'], ['fill', 'Fill the pane']] }, { structural: false }),
-        toggleControl(ctx, 'view.inset', 'Real-space inset')),
+      selectControl(ctx, 'view.aspect', { label: 'Image shape', options: [['square', 'Square'], ['fill', 'Fill the pane']] }, { structural: false }),
+      h('div', { class: 'row wrap' },
+        toggleControl(ctx, 'view.inset', 'Real-space inset'),
+        recipToggle(ctx)),
       button('Reset view', () => ctx.store.update((st) => {
         for (const k of ['zoom', 'panX', 'panY', 'rot']) st.view[k] = find(VIEW_PARAMS, k).default;
       }, { structural: false }))),
   ];
+}
+
+/** Show / hide the reciprocal-space inset: a preference of this browser, not part of the sketch. */
+function recipToggle(ctx) {
+  const id = nextId('t');
+  const inp = h('input', {
+    type: 'checkbox', id, role: 'switch', dataset: { pref: 'recipInset' }, checked: !!ctx.recip?.visible,
+    onchange: (e) => ctx.recip?.setVisible(e.target.checked),
+  });
+  return h('div', { class: 'ctl ctl-toggle' }, inp, h('label', { for: id, title: 'Remembered in this browser, not saved with the sketch' }, 'Reciprocal-space inset'));
 }
 
 // ---- colour ---------------------------------------------------------------------

@@ -56,6 +56,39 @@ vec2 lattice$$(vec3 ql) {
   }
   return sqrt(sum) * Lz;
 }`,
+  // Reciprocal-space inset hook (src/physics/recip.js): the strongest peaks in the plane; with
+  // N_c = 1 rods along z through them, otherwise layers at q_z = l/c. Glow is one peak's profile.
+  recip(p, d, view) {
+    const list = d.list.value;
+    const c = Math.max(p.c, 1e-3), R = view.radius;
+    const cz = view.toLab([0, 0, 1 / c]), czl = Math.hypot(...cz);
+    const inv = d.grid.value[2];
+    const nodes = [], rods = [];
+    for (let i = 0; i < list.length; i += 3) {
+      const q = [list[i], list[i + 1], 0], w = list[i + 2];
+      const ql = view.toLab(q);
+      if (p.Nc < 1.5) {
+        const s = (ql[0] * cz[0] + ql[1] * cz[1] + ql[2] * cz[2]) / (czl * czl);
+        if (Math.hypot(ql[0] - s * cz[0], ql[1] - s * cz[1], ql[2] - s * cz[2]) < R) rods.push({ q, dir: [0, 0, 1], w });
+        if (rods.length >= view.rods) break;
+      } else {
+        const L = Math.min(8, Math.floor(R / czl));
+        for (let l = -L; l <= L && nodes.length < view.nodes; l++) {
+          const x = [ql[0] + l * cz[0], ql[1] + l * cz[1], ql[2] + l * cz[2]];
+          if (Math.hypot(...x) <= R) nodes.push({ q: [q[0], q[1], l / c], w });
+        }
+        if (nodes.length >= view.nodes) break;
+      }
+    }
+    return {
+      labels: ['qx', 'qy', 'c*'], basis: [1, 0, 0, 0, 1, 0, 0, 0, 1 / c], nodes, rods, reach: Math.max(4 * p.sigma, 0.75 / c),
+      profile: (dq) => { // one peak (in z only within its own layer: the Laue factor is periodic)
+        if (Math.abs(dq[2] * c) >= 0.5) return 0;
+        const L = laue1(dq[2] * c, p.Nc, 1);
+        return Math.exp(-(dq[0] * dq[0] + dq[1] * dq[1]) * inv) * (L[0] * L[0] + L[1] * L[1]);
+      },
+    };
+  },
   cpuLattice(ql, p, d) {
     const list = d.list.value;
     const inv = d.grid.value[2];

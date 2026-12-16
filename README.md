@@ -19,7 +19,7 @@ npm run build:pages    # the same, plus a Content-Security-Policy <meta> (the Gi
 npm run dev            # rebuild on change
 npm test               # build + headless checks (Playwright/Chromium) → tests/results.json, shots/
 npm run test:ci        # the CI checks: the existing dist/, no screenshots (run a build first)
-node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, layout, timings, shots
+node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, layout, recip, timings, shots
 node tests/layout.mjs --shots=DIR             # the layout checks alone, with phone / tablet screenshots (2×) in DIR
 RECIPROCAL_THROTTLE=4 npm run test:ci         # the same checks with every page's CPU slowed 4× (a slow CI runner)
 node tools/render.mjs --preset decagonal --size 1080 --fps 30 --samples 32   # offline renderer
@@ -45,6 +45,9 @@ at boot, preset 1 loads, and the Workspace panel says what happened.
 | Rotate | Shift-drag, or twist two fingers. |
 | Zoom | Mouse wheel, or pinch (about the fingers' midpoint). |
 | Move a motif element | Drag it in the real-space inset. |
+| Orbit the reciprocal-space inset | Drag it; wheel zooms; B / S / I (or the buttons) for the beam, side and iso views. |
+| Turn the selected crystal in 3D | Shift-drag the reciprocal-space inset, or switch on Rotate (R) and drag. One undo step per drag. |
+| Enlarge the reciprocal-space inset | Tap or Enter; tap again or Escape to return. |
 | Play / pause | Space. |
 | Undo / redo | Z, Shift+Z (or Ctrl/Cmd+Y). |
 | Add an oscillator (LFO) to a numeric control | Click its ∿ button. |
@@ -59,6 +62,18 @@ panel scrolls beneath them. The grip between them sets the image pane to
 top of the panel jumps to each section. Landscape phones (up to 500 px high)
 show the image and the panel side by side. Wider screens keep the two-column
 layout.
+
+**Reciprocal-space inset** (bottom right; the real-space inset is bottom
+left). It draws lab-frame reciprocal space in 3D: the a\*, b\*, c\* arrows
+of every enabled component (the selected one bold), the nearby lattice nodes
+or rods, the projection surface for exactly the region the main view shows
+(three tinted patches when dispersion ≠ 0), the beam, and a glow wherever a
+node or rod meets the surface, with the shader's own peak widths. The
+readout gives the beam direction as a zone axis of the selected component and
+its orientation angles. Its camera starts in an isometric view; the beam view
+looks down the beam with u, v as on the detector. Whether it is shown is a
+browser preference (View → Reciprocal-space inset), not part of the sketch.
+Neither inset is ever part of an exported PNG or WebM.
 
 ## Deployment
 
@@ -113,7 +128,9 @@ Every action is pinned to a commit SHA.
 | `workspace` | `list`, `save`, `open`, `duplicate`, `remove`, `update`, `renders`, `import`, `exportSketch`, `exportRender`, `exportWorkspace`, `status`, `flushDraft` (resolves once the stored draft holds every change so far). |
 
 These also exist for the tests: `cpuPixel`, `cpuProject`, `gpuProbe`,
-`renderRaw`, `benchmark`, `info`, `engine` and `version` (the schema version).
+`renderRaw`, `benchmark`, `info`, `engine`, `version` (the schema version),
+`recipScene` (the reciprocal-space inset's scene for a state and time) and
+`recipInset` (its visibility, camera and redraw counters).
 
 ## Architecture
 
@@ -137,16 +154,19 @@ src/engine/renderer.js     WebGL2: program cache, jittered running-mean accumula
 src/engine/gl.js           context, float targets (RGBA32F → RGBA16F fallback), uniforms
 src/physics/cpu.js         CPU reference of the whole per-pixel pipeline (tests, cpuIntensity)
 src/physics/quasi.js       cut-and-project peak enumeration, selection, grid binning
+src/physics/recip.js       reciprocal-space inset geometry: bases, zone axis, Euler angles, surface
+                           patches, node/rod–surface intersections (pure, no DOM)
 src/io/png.js              PNG chunk tools: iTXt write/read (browser + Node)
 src/io/formats.js          sketch .json, render.json, render bundle .zip, workspace .zip, import parser (fflate)
 src/io/video.js            frame-exact WebCodecs VideoEncoder + webm-muxer
 src/store/workspace.js     IndexedDB stores (sketches, renders, drafts) with an in-memory fallback
 src/presets/presets.js     8 presets
-src/ui/*                   panel (generated from schemas), controls, inset, viewport, transport,
+src/ui/*                   panel (generated from schemas), controls, inset, recip-inset, viewport, transport,
                            layout (narrow screens: pane split, section chips), workspace browser,
                            export, dialogs, files (downloads / picker)
 tools/render.mjs           offline renderer (Playwright + ffmpeg)
-tests/run.mjs, tests/amendment.mjs, tests/security.mjs, tests/layout.mjs, tests/fixtures/state-v1.json
+tests/run.mjs, tests/amendment.mjs, tests/security.mjs, tests/layout.mjs, tests/recip.mjs,
+tests/fixtures/state-v1.json
 docs/PLAN.md, docs/SPEC.md the original plan and v1 spec
 THIRD_PARTY_NOTICES.md     licences of the bundled fflate, webm-muxer and Instrument Sans
 ```
@@ -256,6 +276,16 @@ The other two kinds follow the same pattern:
   in A·A* products so that averaging stays valid. It also provides
   `display(vec4) → vec3` and `cpuEncode`.
 
+Two optional hooks feed the reciprocal-space inset. Without them a new module
+still appears there (its surface is sampled from `cpu`, its basis arrows from
+`cell`):
+
+- projection `recip(p)`: decorations in the projection frame, e.g. Ewald's
+  `{type: 'sphere', centre: [0, 0, -k], radius: k}` and the k₀ arrow.
+- structure `recip(p, d, view)`: the nodes and rods within `view.radius`, as
+  `{labels, basis, nodes: [{q, hkl}], rods: [{q, dir, hkl}], reach, profile}`.
+  `periodic` and `quasi` implement it; `single` draws only its axes.
+
 `src/modules/registry.js` documents the full interface.
 
 ## State schema (version 2)
@@ -364,8 +394,9 @@ All deletes are undone from an in-page toast; the page never uses `confirm()`.
   write it at once. A pending write is also made when the page is hidden.
   `workspace.flushDraft()` resolves once the stored draft holds every change;
   the tests wait on it, never on a fixed delay.
-- localStorage holds only `reciprocal-studio/lastSketch` and the narrow
-  layout's image pane size (`reciprocal-studio/paneSize`).
+- localStorage holds only `reciprocal-studio/lastSketch`, the narrow
+  layout's image pane size (`reciprocal-studio/paneSize`) and whether the
+  reciprocal-space inset is shown (`reciprocal-studio/recipInset`).
 - If IndexedDB is missing or throws, the same code runs in memory and the
   panel shows "Saving is off…". Quota errors produce a plain message. The
   panel shows storage use (`navigator.storage.estimate`).
@@ -523,12 +554,13 @@ projection it changes the wavelength per channel at a fixed detector distance.
 ## Verification
 
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
-full run: **66/66 checks passed** (43 original, 15 security, 8 layout), with no
-console errors. The same 66/66 pass against the CSP build (`npm run build:pages`),
-with no CSP violations, and with every page's CPU slowed 4× (`RECIPROCAL_THROTTLE=4`):
-no check waits a fixed time or depends on how fast the runner delivers input.
+full run: **76/76 checks passed** (43 original, 15 security, 8 layout, 10
+reciprocal-space inset), with no console errors. The same 76/76 pass against the
+CSP build (`npm run build:pages`), with no CSP violations, and with every page's
+CPU slowed 4× (`RECIPROCAL_THROTTLE=4`): no check waits a fixed time or depends
+on how fast the runner delivers input.
 
-- **Build:** one self-contained file of 237 KiB, with no external scripts.
+- **Build:** one self-contained file of 267 KiB, with no external scripts.
 - **Sweep:** 8 presets × 4 colour modes × 4 projections = 128 combinations.
   All compile and render non-blank; the lowest luminance std is 5.9.
 - **Physics** (GPU readback compared with exact answers and with the CPU reference):
@@ -587,6 +619,27 @@ no check waits a fixed time or depends on how fast the runner delivers input.
     a twist rotates the view, and one undo reverts each gesture.
   - The landscape phone has the image and the panel side by side, the inset
     scales and toggles, and the 1280 × 800 desktop layout is unchanged.
+- **Reciprocal-space inset** (`tests/recip.mjs`):
+  - The lab basis (T·A)^−T is dual to T·A to 7e-16 for oblique cells, tilts
+    and shear, and `cpuIntensity` peaks (I = 1) on its integer combinations.
+  - Section with κ = 0: all 45 rod crossings of a 2D crystal and all 19
+    highlighted nodes of a tilted 3D crystal map back to pixels where
+    `cpuPixel` has its Bragg peaks; the 126 nodes off the plane are dark there.
+  - Ewald: every highlighted node has an excitation error below the Laue
+    width, none near the sphere is missed, and at λ = 0.001 (100) is on the
+    nearly flat sphere while (001) is not.
+  - The surface patch equals `cpuProject` exactly at every grid point, for
+    every projection and each dispersion channel, and its corners are the
+    visible corners of the main view.
+  - Zone axis [0 0 1] untilted; [0 1 0] / [1 0 0] after 90° tilts or a 90° yaw.
+    Euler angles round-trip for 500 random rotations and stay continuous
+    through gimbal lock.
+  - Dragging orbits the camera without changing the state; a rotate-crystal
+    drag changes only the orientation (oscillators kept), one undo restores
+    it exactly and redo replays it. Tap / Escape / B / S / I work.
+  - `renderStill` is identical with the insets shown and hidden; the
+    visibility is a localStorage preference that survives a reload; no
+    console errors or CSP violations.
 - **Timings:** these are from SwiftShader, which is software WebGL on 4 CPU
   cores; a GPU would be much faster.
   - One sample pass: 3–4 ms at 256², 11–21 ms at 512².
@@ -618,6 +671,12 @@ no check waits a fixed time or depends on how fast the runner delivers input.
   WebM export there reports that clearly instead of falling back; MP4 would
   need an MP4 muxer. Use `tools/render.mjs` for an exact file. This is
   untested here: only headless Chromium was available.
+- The real-space inset's visibility is still sketch state (`view.inset`, kept
+  for compatibility), while the reciprocal-space inset's is a browser preference.
+- The reciprocal-space inset frames at most about four basis lengths around the
+  origin; a larger surface fades out at that radius (the wheel zooms out). Its
+  glows use each node's own peak profile, so a node is lit only by its own peak,
+  not by a neighbour's side lobe.
 
 ## Licences
 
