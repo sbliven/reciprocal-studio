@@ -21,6 +21,7 @@ npm test               # build + headless checks (Playwright/Chromium) → tests
 npm run test:ci        # the CI checks: the existing dist/, no screenshots (run a build first)
 node tests/run.mjs --only=physics,amendment   # selected sections: sweep, physics, loops, amendment, security, layout, timings, shots
 node tests/layout.mjs --shots=DIR             # the layout checks alone, with phone / tablet screenshots (2×) in DIR
+RECIPROCAL_THROTTLE=4 npm run test:ci         # the same checks with every page's CPU slowed 4× (a slow CI runner)
 node tools/render.mjs --preset decagonal --size 1080 --fps 30 --samples 32   # offline renderer
 ```
 
@@ -49,7 +50,7 @@ at boot, preset 1 loads, and the Workspace panel says what happened.
 | Add an oscillator (LFO) to a numeric control | Click its ∿ button. |
 | Morph between two states | Motion → A/B morph: store A and B, then move or animate the slider. |
 | Import | Drop `.json`, `.png` or `.zip` files anywhere on the page. |
-| Resize the image (narrow screens) | Drag the grip above the panel, or focus it and use the arrow keys; double-tap it (or Enter) for compact / large. |
+| Resize the image (narrow screens) | Drag the grip above the panel, or focus it and use the arrow keys; double-tap or double-click it (or Enter) for compact / large. |
 
 **Narrow screens.** In portrait up to 860 px wide (phones, tablets, a pane
 beside a chat) the image and the transport stay pinned at the top and only the
@@ -524,7 +525,8 @@ projection it changes the wavelength per channel at a fixed detector distance.
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
 full run: **66/66 checks passed** (43 original, 15 security, 8 layout), with no
 console errors. The same 66/66 pass against the CSP build (`npm run build:pages`),
-with no CSP violations.
+with no CSP violations, and with every page's CPU slowed 4× (`RECIPROCAL_THROTTLE=4`):
+no check waits a fixed time or depends on how fast the runner delivers input.
 
 - **Build:** one self-contained file of 237 KiB, with no external scripts.
 - **Sweep:** 8 presets × 4 colour modes × 4 projections = 128 combinations.
@@ -579,7 +581,7 @@ with no CSP violations.
     to the bottom the canvas is still fully in view.
   - Dragging the grip resizes the pane; the canvas holds an image in every frame
     of the drag and re-renders at the new size; the size survives a reload; the
-    arrow keys and a double-tap work.
+    arrow keys, a double-tap and a double-click work.
   - Every section chip opens its section and brings it into view.
   - A two-finger pinch (CDP touch events) zooms 2× about the fingers' midpoint,
     a twist rotates the view, and one undo reverts each gesture.

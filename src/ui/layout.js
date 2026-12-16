@@ -12,6 +12,7 @@ import { h } from './dom.js';
 /** The stacked layout (keep in step with the media query in style.css). */
 export const STACKED = '(max-width: 860px) and (orientation: portrait), (max-width: 640px) and (min-height: 501px)';
 const MIN = 0.25, MAX = 0.75, STEP = 0.05;
+const DOUBLE_TAP_MS = 400; // between two taps' pointerup time stamps (Android's double-tap timeout is 300 ms)
 const PREF = 'paneSize';
 
 /** The resizable split between the image pane and the panel (stacked layout only). */
@@ -64,9 +65,10 @@ export function setupPane(ctx) {
   };
 
   // Drag: one size change per frame; the canvas renders at the drag scale meanwhile.
-  let drag = null, raf = 0, lastTap = 0;
+  let drag = null, raf = 0, lastTap = 0, lastType = '';
   const flush = () => { raf = 0; if (drag?.moved) apply(drag.px0 + drag.y - drag.y0); };
   grip.addEventListener('pointerdown', (e) => {
+    lastType = e.pointerType;
     if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault();
     try { grip.setPointerCapture(e.pointerId); } catch (err) { /* not an active pointer */ }
@@ -88,14 +90,17 @@ export function setupPane(ctx) {
     grip.classList.remove('dragging');
     if (d.moved) apply(d.px0 + d.y - d.y0, { save: true });
     ctx.app.setInteracting(false);
-    if (d.moved || e.type !== 'pointerup') { lastTap = 0; return; }
-    // a double tap (or double click) toggles between compact and large; timed by the input's own
-    // time stamps, so a busy main thread does not stretch the gap
+    if (d.moved || e.type !== 'pointerup' || e.pointerType === 'mouse') { lastTap = 0; return; }
+    // a double tap (touch, pen) toggles between compact and large; timed by the input's own time
+    // stamps, so a busy main thread does not stretch the gap
     const now = e.timeStamp;
-    if (lastTap && now - lastTap < 400) { lastTap = 0; toggle(); } else lastTap = now;
+    if (lastTap && now - lastTap < DOUBLE_TAP_MS) { lastTap = 0; toggle(); } else lastTap = now;
   };
   grip.addEventListener('pointerup', end);
   grip.addEventListener('pointercancel', end);
+  // a double click does the same, as the platform counts clicks (its double-click speed); Chromium
+  // also sends dblclick after a double tap, which the taps above have handled already
+  grip.addEventListener('dblclick', (e) => { if (lastType === 'mouse') { e.preventDefault(); toggle(); } });
   grip.addEventListener('keydown', (e) => {
     const H = height(), [lo, hi] = bounds();
     const step = { ArrowUp: -STEP, ArrowLeft: -STEP, ArrowDown: STEP, ArrowRight: STEP, PageUp: -2 * STEP, PageDown: 2 * STEP }[e.key];

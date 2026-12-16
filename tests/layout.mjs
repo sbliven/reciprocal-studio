@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
+import { launch } from './browser.mjs';
 
 const require = createRequire(import.meta.url);
 const { devices } = require('playwright');
@@ -21,7 +22,6 @@ const DEVICES = [
   ['ipad-portrait', devices['iPad (gen 7)']],
   ['iphone-13-landscape', devices['iPhone 13 landscape']],
 ];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Geometry of the page: rectangles, scroll sizes, the pane's separator. */
 const measure = (page) => page.evaluate(() => {
@@ -45,34 +45,52 @@ const measure = (page) => page.evaluate(() => {
 
 const until = async (page, fn, arg, ms = 20000) => page.waitForFunction(fn, arg, { timeout: ms, polling: 50 });
 
-/** Wait until the panel's scroll position has stopped changing (smooth scrolling). */
-async function settle(page) {
-  let last = -1, same = 0;
-  for (let i = 0; i < 80 && same < 3; i++) {
-    await sleep(60);
-    const t = await page.evaluate(() => document.getElementById('panel').scrollTop);
-    same = t === last ? same + 1 : 0;
-    last = t;
-  }
-}
+// No check waits a fixed time: a slow runner (RECIPROCAL_THROTTLE, tests/browser.mjs) only makes them slower.
 
-/** Touch input through CDP (as a phone sends it); points are [x, y] in CSS pixels. */
+/** One rendered frame: input sent before it has been dispatched, and the page has drawn. */
+const FRAME = 'new Promise((r) => requestAnimationFrame(() => r(0)))';
+const frame = (page) => page.evaluate(FRAME);
+/** Two frames: the first after a change runs its resize observers (the canvas follows the pane there) after its rAF callbacks. */
+const rendered = async (page) => { await frame(page); await frame(page); };
+
+/** Wait until the panel has stopped scrolling: its position unchanged over several rendered frames
+ * (a smooth scroll or a fling moves it every frame). */
+const settle = (page) => page.evaluate(() => new Promise((done) => {
+  const el = document.getElementById('panel');
+  let last = el.scrollTop, still = 0, n = 0;
+  const f = () => {
+    const t = el.scrollTop;
+    still = t === last ? still + 1 : 0;
+    last = t;
+    if (still >= 6 || ++n > 1200) done(); else requestAnimationFrame(f);
+  };
+  requestAnimationFrame(f);
+}));
+
+/** Touch input through CDP (as a phone sends it); points are [x, y] in CSS pixels. Each event carries
+ * its own time stamp (16 ms apart, a 60 Hz touchscreen), so a slow runner delivering them late
+ * changes no velocity and no double-tap timing. */
 function touch(cdp) {
   const pts = (ps) => ps.map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 }));
+  const send = (type, ps, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: ps ? pts(ps) : [], timestamp });
+  const nextFrame = () => cdp.send('Runtime.evaluate', { expression: FRAME, awaitPromise: true });
   return {
     async gesture(from, to, steps = 8) {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts(from) });
+      const t0 = Date.now() / 1000;
+      await send('touchStart', from, t0);
       for (let i = 1; i <= steps; i++) {
         const f = i / steps;
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: pts(from.map((p, k) => [p[0] + (to[k][0] - p[0]) * f, p[1] + (to[k][1] - p[1]) * f])) });
-        await sleep(16);
+        await send('touchMove', from.map((p, k) => [p[0] + (to[k][0] - p[0]) * f, p[1] + (to[k][1] - p[1]) * f]), t0 + 0.016 * i);
+        await nextFrame(); // one move per frame, as a finger moves
       }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await sleep(50);
+      await send('touchEnd', null, t0 + 0.016 * (steps + 1));
+      await nextFrame();
     },
-    async tap(x, y) {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pts([[x, y]]) });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    /** Two taps whose pointerup time stamps are 150 ms apart, however long the runner takes to send them. */
+    async doubleTap(x, y) {
+      const t0 = Date.now() / 1000;
+      for (const [type, dt] of [['touchStart', 0], ['touchEnd', 0.05], ['touchStart', 0.15], ['touchEnd', 0.2]]) await send(type, type === 'touchStart' ? [[x, y]] : null, t0 + dt);
+      await nextFrame();
     },
   };
 }
@@ -117,7 +135,7 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
     await settle(page);
     const swiped = await measure(page);
     await page.evaluate(() => { const el = document.getElementById('panel'); el.scrollTop = el.scrollHeight; });
-    await sleep(100);
+    await frame(page);
     const bottom = await measure(page);
     const c = bottom.canvas;
     out.pinned = {
@@ -156,7 +174,8 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
     const box = page.locator('#panel [data-path="view.inset"]');
     for (let k = 0; k < 2; k++) {
       await box.click();
-      await sleep(80);
+      // the switch hides or shows the inset when the panel and the inset have caught up
+      await until(page, (on) => window.reciprocal.getState().view.inset === on && document.getElementById('inset').hidden === !on, k === 1).catch(() => {});
       toggled.push(await page.evaluate(() => ({ state: window.reciprocal.getState().view.inset, hidden: document.getElementById('inset').hidden })));
     }
     out.inset = { canvas: Math.round(c.w), inset: i && Math.round(i.w), toggled };
@@ -198,7 +217,7 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
       Object.assign(s.view, { zoom: 1, rot: 0, panX: 0.4, panY: -0.3 });
       R.setState(s);
     });
-    await sleep(50);
+    await frame(page);
     g = await measure(page);
     const c = g.canvas, cx = c.x + c.w / 2, cy = c.y + c.h / 2, d = c.w * 0.12;
     const m = [cx + c.w * 0.12, cy - c.h * 0.08]; // an off-centre midpoint
@@ -263,8 +282,12 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
     });
     if (t) await t.gesture([[x, y]], [[x, y + dy]], 6);
     else { await page.mouse.move(x, y); await page.mouse.down(); for (let i = 1; i <= 6; i++) await page.mouse.move(x, y + (dy * i) / 6); await page.mouse.up(); }
-    await sleep(60);
-    await until(page, () => window.reciprocal.info().samples > 0);
+    // the release ends the drag scale: wait until the canvas renders at the pane's new size
+    await rendered(page);
+    await until(page, () => {
+      const R = window.reciprocal.info(), w = document.getElementById('view').getBoundingClientRect().width;
+      return R.samples > 0 && R.canvas[0] === Math.round(w * Math.min(devicePixelRatio, 2));
+    }).catch(() => {});
     const a = await measure(page);
     const lit = await page.evaluate(() => { window.__probe.disconnect(); return window.__lit; });
     const dragged = { pane: Math.round(a.stage.h), canvas: Math.round(a.canvas.w), backing: a.backing, now: a.grip.now, framesDrawnWhileResizing: `${lit.filter((v) => v > 0).length}/${lit.length}` };
@@ -281,8 +304,10 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
     const k2 = (await measure(page)).grip.now;
     const tap2 = async () => {
       const r = (await measure(page)).grip, x = r.x + r.w / 2, y = r.y + r.h / 2;
-      if (t) { await t.tap(x, y); await sleep(120); await t.tap(x, y); } else await page.mouse.dblclick(x, y);
-      await sleep(60);
+      if (t) await t.doubleTap(x, y); else await page.mouse.dblclick(x, y);
+      // a double tap moves the pane at once (a missed one fails the check below, on these measurements)
+      await until(page, (n) => document.getElementById('grip').getAttribute('aria-valuenow') !== n, String(r.now), 10000).catch(() => {});
+      await rendered(page);
       return measure(page);
     };
     const d1 = await tap2();
@@ -340,10 +365,9 @@ export async function layoutChecks({ browser, check, results, distFile, shots = 
 
 // ---- on its own: node tests/layout.mjs [--shots=DIR] -----------------------------------------
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { chromium } = require('playwright');
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const shots = process.argv.find((a) => a.startsWith('--shots='))?.slice(8) || null;
-  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const browser = await launch();
   let failed = 0, n = 0;
   const check = (name, ok, detail = {}) => {
     n++; if (!ok) failed++;
