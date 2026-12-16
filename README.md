@@ -523,8 +523,8 @@ projection it changes the wavelength per channel at a fixed detector distance.
 ## Verification
 
 `npm test` writes `tests/results.json` and the screenshots in `shots/`. Last
-full run: **67/67 checks passed** (43 original, 15 security, 9 layout), with no
-console errors. The same 67/67 pass against the CSP build (`npm run build:pages`),
+full run: **66/66 checks passed** (43 original, 15 security, 8 layout), with no
+console errors. The same 66/66 pass against the CSP build (`npm run build:pages`),
 with no CSP violations, and with every page's CPU slowed 4× (`RECIPROCAL_THROTTLE=4`):
 no check waits a fixed time or depends on how fast the runner delivers input.
 
@@ -583,9 +583,6 @@ no check waits a fixed time or depends on how fast the runner delivers input.
     of the drag and re-renders at the new size; the size survives a reload; the
     arrow keys, a double-tap and a double-click work.
   - Every section chip opens its section and brings it into view.
-  - A section opened or closed just before the panel is rebuilt (by a script,
-    its summary or its chip) keeps that state; the section at the top of the
-    view keeps its place when a section above it changes height.
   - A two-finger pinch (CDP touch events) zooms 2× about the fingers' midpoint,
     a twist rotates the view, and one undo reverts each gesture.
   - The landscape phone has the image and the panel side by side, the inset

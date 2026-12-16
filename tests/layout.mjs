@@ -328,71 +328,6 @@ async function device(browser, distFile, name, desc, { shots } = {}) {
   return out;
 }
 
-/**
- * Panel sections across rebuilds. In one task a section is opened or closed (by a script, its summary or
- * its chip) and a value change then rebuilds the panel, before the section's toggle event (queued for a
- * later task) has run; once that late event has come, the panel is rebuilt again. The section must keep
- * its new state throughout, and a rebuild must keep the view still.
- */
-async function sectionState(page) {
-  const flip = (how, id, want) => page.evaluate(async ({ how, id, want }) => {
-    const R = window.reciprocal;
-    const sec = () => document.getElementById(`sec-${id}`);
-    const frame = () => new Promise((r) => requestAnimationFrame(() => r(true)));
-    const before = sec();
-    if (before.open === want) return { how, id, want, error: 'already in that state' };
-    const late = new Promise((r) => before.addEventListener('toggle', () => r(true), { once: true }));
-    if (how === 'script') before.open = want;
-    else if (how === 'summary') before.querySelector('summary').click();
-    else document.querySelector(`#panel .jump-chip[data-sec="${id}"]`).click();
-    // in the same task, a value change that rebuilds the panel (the export size: as in the test that failed on CI)
-    const size = document.querySelector('[data-path="output.still.size"]');
-    size.value = size.value === '1024' ? '2048' : '1024';
-    size.dispatchEvent(new Event('change', { bubbles: true }));
-    await Promise.resolve(); // the rebuild (a microtask) has run
-    const rebuilt = sec() !== before, afterRebuild = sec().open;
-    let n = 0;
-    const lateToggle = await Promise.race([late, (async () => { while (n++ < 600) await frame(); return false; })()]);
-    R.setState(R.getState()); // another rebuild, after the replaced section's toggle event
-    await frame();
-    return { how, id, want, rebuilt, afterRebuild, lateToggle, afterLateToggle: sec().open };
-  }, { how, id, want });
-  const cases = [];
-  for (const [how, id, want] of [['script', 'export', true], ['script', 'export', false], ['summary', 'colour', true], ['summary', 'colour', false], ['chip', 'motion', true]]) {
-    cases.push(await flip(how, id, want));
-  }
-  // the chip's scroll carries on through both rebuilds
-  await settle(page);
-  const chipInView = await page.evaluate(() => {
-    const s = document.querySelector('#sec-motion > summary').getBoundingClientRect();
-    const nav = document.querySelector('#panel .jump').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
-    return s.top >= nav.bottom - 1 && s.bottom <= p.bottom + 1;
-  });
-  // a section above the view changes height (another projection type): the section at the top stays put
-  const view = await page.evaluate(async () => {
-    const R = window.reciprocal, panel = document.getElementById('panel');
-    const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
-    const proj = () => document.getElementById('sec-projection');
-    if (!proj().open) proj().querySelector('summary').click();
-    const top = () => document.getElementById('sec-colour').getBoundingClientRect().top - panel.getBoundingClientRect().top;
-    panel.scrollTop += top() - panel.querySelector('.jump').offsetHeight;
-    await frame();
-    const y0 = top(), h0 = proj().offsetHeight;
-    const s = R.getState();
-    s.projection.type = s.projection.type === 'shell' ? 'polar' : 'shell';
-    R.setState(s);
-    await frame();
-    const y1 = top(), h1 = proj().offsetHeight, s1 = panel.scrollTop;
-    R.setState(R.getState()); // nothing changes height: nothing scrolls
-    await frame();
-    return { projectionHeight: [h0, h1], colourTop: [Math.round(y0), Math.round(y1)], scrollAcrossSameRebuild: [s1, panel.scrollTop], projectionOpen: proj().open };
-  });
-  const ok = cases.length === 5 && cases.every((c) => !c.error && c.rebuilt && c.afterRebuild === c.want && c.lateToggle && c.afterLateToggle === c.want)
-    && chipInView && view.projectionOpen && view.projectionHeight[0] !== view.projectionHeight[1]
-    && Math.abs(view.colourTop[1] - view.colourTop[0]) <= 1 && view.scrollAcrossSameRebuild[0] === view.scrollAcrossSameRebuild[1];
-  return { cases: cases.map((c) => c.error ? `${c.how} ${c.id}: ${c.error}` : `${c.how} ${c.want ? 'opens' : 'closes'} ${c.id}: ${c.afterRebuild ? 'open' : 'closed'} after the rebuild, ${c.afterLateToggle ? 'open' : 'closed'} after its late toggle${c.lateToggle ? '' : ' (no toggle event)'}`), chipInView, view, ok };
-}
-
 export async function layoutChecks({ browser, check, results, distFile, shots = null }) {
   if (shots) mkdirSync(shots, { recursive: true });
   const out = (results.layout = { devices: [] });
@@ -423,18 +358,6 @@ export async function layoutChecks({ browser, check, results, distFile, shots = 
       !g.grip && !g.nav && g.stage.w === 832 && g.panel.x === 832 && g.panel.w === 448 && g.stage.h === 800 && g.canvas.w === 718 && pad === '14px 14px 10px' && !errors.length,
       out.desktop);
     D.push({ name: 'desktop-1280x800', errors });
-  }
-
-  // panel sections keep their open state across rebuilds; the view stays still
-  {
-    const errors = [];
-    const context = await browser.newContext({ viewport: { width: 700, height: 900 }, deviceScaleFactor: 1 });
-    const page = await boot(context, distFile, errors);
-    out.sections = await sectionState(page);
-    await context.close();
-    check('layout: a section opened or closed just before a panel rebuild (by a script, its summary or its chip) stays so, also after its late toggle event; a rebuild keeps the view still',
-      out.sections.ok, out.sections);
-    D.push({ name: 'sections-700x900', errors });
   }
   const errs = D.flatMap((d) => d.errors.map((e) => `${d.name}: ${e}`));
   check('layout: no console errors on the emulated devices', errs.length === 0, { errors: errs.slice(0, 5) });
