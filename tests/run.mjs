@@ -82,6 +82,21 @@ await page.evaluate(() => {
 const presets = await page.evaluate(() => window.reciprocal.presets());
 const mods = await page.evaluate(() => window.reciprocal.listModules());
 check('boot: preset 1 loaded and rendering', (await page.evaluate(() => window.reciprocal.getState().name)) === presets[0].name);
+{
+  // The favicon is an inline SVG data: URI (the Pages CSP allows img-src data: only), so it needs no file of its own.
+  const head = readFileSync(distFile, 'utf8').split('</head>')[0];
+  const href = head.match(/<link rel="icon" type="image\/svg\+xml" href="(data:image\/svg\+xml,[^"]+)">/)?.[1];
+  const icon = href ? await page.evaluate(async (href) => {
+    const doc = new DOMParser().parseFromString(decodeURIComponent(href.slice(href.indexOf(',') + 1)), 'image/svg+xml');
+    const img = new Image();
+    img.src = href;
+    const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
+    return { root: doc.documentElement.localName, ns: doc.documentElement.namespaceURI, parseErrors: doc.getElementsByTagName('parsererror').length, loaded,
+      linked: document.querySelector('head link[rel="icon"]')?.href === href };
+  }, href) : null;
+  check('favicon: dist/index.html head has an inline data:image/svg+xml icon link that parses as SVG and loads', !!icon && icon.root === 'svg'
+    && icon.ns === 'http://www.w3.org/2000/svg' && icon.parseErrors === 0 && icon.loaded && icon.linked, { bytes: href?.length, ...icon });
+}
 
 // ---- 2. sweep: every preset × colour mode × projection ------------------------------
 if (run('sweep')) {
