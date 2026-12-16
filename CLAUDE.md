@@ -14,6 +14,11 @@ plan and the original build spec are in `docs/`.
   message on `main`. Write them as a good commit message: what changed and why,
   plus how it was tested.
 - One topic per PR. Don't mix unrelated changes.
+- When changes must land in order, **stack** the PRs: base each PR on the
+  branch of the one it depends on, and say so at the top of its description.
+  After the lower PR is squash-merged, rebase the next one onto `main`
+  (`git rebase --onto main <old-base-branch>`), retarget its base to `main`
+  and push with `--force-with-lease`.
 - The repository owner merges. Don't merge PRs yourself.
 
 ## Commands
@@ -35,8 +40,18 @@ plan and the original build spec are in `docs/`.
   Playwright; CI installs the version in `PLAYWRIGHT_VERSION` in
   `.github/workflows/pages.yml`. Keep the two in step.
 - `dist/`, `shots/` and `tests/results.json` are generated and gitignored.
+- Every state entering the app goes through `src/state-sanitize.js`. Never
+  take a MIME type or file name from an imported file.
+
+## Testing policy
+
+- Test real functionality: what a person using the app relies on, and the
+  invariants of the physics, state and files. Don't test incidental details
+  such as draw counts, animation frame counts or pixel positions of labels.
+- A check that only guards a scenario that Playwright's speed can produce, and
+  a person driving the UI can't, is deleted once the bug it found is fixed.
+- No flaky checks and no non-blocking checks: a check either gates CI reliably
+  or it goes.
 - Tests must wait on real conditions (for example
   `workspace.flushDraft()`), never on fixed sleeps. CI runs software WebGL and
   is slower than a local machine.
-- Every state entering the app goes through `src/state-sanitize.js`. Never
-  take a MIME type or file name from an imported file.
