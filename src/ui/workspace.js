@@ -362,20 +362,28 @@ export async function refreshList(ctx) {
   } catch (e) {
     v.problem = e.message;
   }
-  const keep = new Set();
-  for (const s of v.list) {
-    const key = `${s.id}|${s.modified}`;
-    keep.add(s.id);
-    const u = v.urls.get(s.id);
-    if (u && u.key === key) continue;
-    if (u) URL.revokeObjectURL(u.url);
-    if (s.thumb) v.urls.set(s.id, { key, url: URL.createObjectURL(s.thumb) });
-    else v.urls.delete(s.id);
+  // Thumbnail URLs replaced or dropped here are revoked only once the grid has stopped showing them: a
+  // card's <img loading="lazy"> starts loading at its first frame, which can fall in the await below, and
+  // a revoked URL fails to load. The grid and later rebuilds read v.urls, which already holds the new ones.
+  const stale = [];
+  try {
+    const keep = new Set();
+    for (const s of v.list) {
+      const key = `${s.id}|${s.modified}`;
+      keep.add(s.id);
+      const u = v.urls.get(s.id);
+      if (u && u.key === key) continue;
+      if (s.thumb) v.urls.set(s.id, { key, url: URL.createObjectURL(s.thumb) });
+      else v.urls.delete(s.id);
+      if (u) stale.push(u.url);
+    }
+    for (const [id, u] of v.urls) if (!keep.has(id)) { stale.push(u.url); v.urls.delete(id); }
+    v.usage = await storageUsage().catch(() => null);
+    v.mount?.grid && renderGrid(ctx, v.mount.grid);
+    updateStatus(ctx);
+  } finally {
+    for (const url of stale) URL.revokeObjectURL(url);
   }
-  for (const [id, u] of v.urls) if (!keep.has(id)) { URL.revokeObjectURL(u.url); v.urls.delete(id); }
-  v.usage = await storageUsage();
-  v.mount?.grid && renderGrid(ctx, v.mount.grid);
-  updateStatus(ctx);
 }
 
 function updateStatus(ctx) {
