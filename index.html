@@ -14,6 +14,9 @@
       <div id="wrap">
         <canvas id="view" aria-label="Diffraction pattern. Drag to pan, wheel to zoom, shift-drag to rotate."></canvas>
         <canvas id="inset" aria-label="Real-space unit cell; drag the coloured elements to move them."></canvas>
+        <div id="recip-box" hidden>
+          <canvas id="recip" tabindex="0" role="img" aria-label="Reciprocal space in 3D: the reciprocal axes, the lattice nearby and the surface the image samples; reflections on it glow. Drag to orbit, shift-drag to turn the crystal, tap to enlarge. Keys: B, S, I views; R rotate mode."></canvas>
+        </div>
         <div id="err" role="alert" hidden></div>
         <div id="toast" role="status" aria-live="polite"></div>
       </div>

@@ -27,6 +27,16 @@ vec4 project(vec2 uv, float m) {
   // q_z = k (L/n − 1) written without cancellation
   return vec4(k * p / n, -k * r2 / (n * (n + L)), 1.0);
 }`,
+  // Reciprocal-space inset hook: the incident wave vector k_in = k ẑ ends at the origin and the
+  // sphere |q + k_in| = k is centred at −k_in (projection frame; the inset applies the beam rotation).
+  recip(p) {
+    const k = 1 / Math.max(p.lambda, 1e-4);
+    return [
+      { type: 'sphere', centre: [0, 0, -k], radius: k },
+      { type: 'arrow', from: [0, 0, -k], to: [0, 0, 0], label: 'k₀' },
+      { type: 'point', q: [0, 0, -k], label: 'centre' },
+    ];
+  },
   cpu(uv, m, p) {
     const lam = Math.max(p.lambda, 1e-4);
     const k = 1 / (lam * m);

@@ -12,6 +12,7 @@ import { buildPanel } from './ui/panel.js';
 import { buildTransport } from './ui/transport.js';
 import { setupViewport } from './ui/viewport.js';
 import { Inset } from './ui/inset.js';
+import { RecipInset } from './ui/recip-inset.js';
 import { h } from './ui/dom.js';
 import { initDownloads, canvasBlob, blobBytes } from './ui/files.js';
 import { initWorkspace, attachWorkspace, listenWorkspace, onStoreChange, startNewDoc, workspaceAPI, b64, unb64 } from './ui/workspace.js';
@@ -64,11 +65,12 @@ async function start(data = {}) {
   ctx.loadState = (obj, label) => startNewDoc(ctx, obj, label);
   const panelEl = document.getElementById('panel');
   const inset = new Inset(ctx, document.getElementById('inset'));
+  const recip = (ctx.recip = new RecipInset(ctx, document.getElementById('recip-box')));
   let rebuildPending = false;
   ctx.rebuild = () => {
     if (rebuildPending) return;
     rebuildPending = true;
-    queueMicrotask(() => { rebuildPending = false; buildPanel(ctx, panelEl); inset.draw(); });
+    queueMicrotask(() => { rebuildPending = false; buildPanel(ctx, panelEl); inset.draw(); recip.draw(); });
   };
 
   // Open the document: workspace link, one frame on the CPU side, the panel. Any of these can
@@ -96,7 +98,7 @@ async function start(data = {}) {
     ctx.rebuild();
   }
 
-  setupViewport(ctx, inset);
+  setupViewport(ctx, { resize: () => { inset.resize(); recip.resize(); } });
   initDownloads(ctx); // synchronous when not hosted; rebuilds the panel when the host answers
   buildTransport(ctx, document.getElementById('transport'));
   listenWorkspace(ctx);
@@ -106,7 +108,7 @@ async function start(data = {}) {
     else for (const r of ctx.refreshers) r();
     onStoreChange(ctx, info);
   });
-  app.on('eval', () => inset.draw());
+  app.on('eval', () => { inset.draw(); recip.draw(); });
   app.on('error', (e) => {
     const err = document.getElementById('err');
     err.hidden = !e;
@@ -160,6 +162,10 @@ async function start(data = {}) {
     },
     /** Parse any exported .json / .png / .zip (base64) into {kind, state, render, name, count}. */
     readArtefact: (name, base64) => reproductionSource(name, unb64(base64)),
+    /** What the reciprocal-space inset shows, as data (lab frame): {radius, lab, patches, comps, nodes, rods, deco, zone}. */
+    recipScene: (opts) => recip.sceneData(opts),
+    /** The reciprocal-space inset's own state: {visible, big, rotate, camera, stats, size}. */
+    recipInset: () => recip.info(),
   });
   window.reciprocal = api;
   try { window.claude?.hot?.snapshot?.(() => store.state); } catch (e) { /* not hosted */ }

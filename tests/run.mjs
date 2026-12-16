@@ -2,7 +2,7 @@
 //   node tests/run.mjs            all checks + screenshots into shots/
 //   node tests/run.mjs --no-shots  skip screenshots
 //   node tests/run.mjs --only=amendment,physics   run selected sections
-//     (sweep, physics, loops, amendment, security, layout, timings, shots)
+//     (sweep, physics, loops, amendment, security, layout, recip, timings, shots)
 // Run it against either build: npm run build (default) or npm run build:pages (with CSP).
 // RECIPROCAL_THROTTLE=4 node tests/run.mjs --no-shots   the same with every page's CPU slowed 4×
 //   (a slow CI runner; see tests/browser.mjs).
@@ -14,6 +14,7 @@ import path from 'node:path';
 import { amendmentChecks } from './amendment.mjs';
 import { securityChecks } from './security.mjs';
 import { layoutChecks } from './layout.mjs';
+import { recipChecks } from './recip.mjs';
 import { launch, THROTTLE } from './browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -332,6 +333,7 @@ if (run('amendment')) await amendmentChecks({ browser, page, check, results, roo
 // ---- 5b. security review regressions (imports, sanitiser, boot fallback, zips, CSP) ------------
 if (run('security')) await securityChecks({ browser, check, results, root, distFile });
 if (run('layout')) await layoutChecks({ browser, check, results, distFile }); // phones, tablet, narrow pane
+if (run('recip')) await recipChecks({ browser, page, check, results, distFile, consoleErrors }); // reciprocal-space inset
 
 // ---- 6. timings (software rendering!) -----------------------------------------------
 if (run('timings')) {

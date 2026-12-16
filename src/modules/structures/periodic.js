@@ -20,6 +20,50 @@ export const laue1 = (h, N, corner) => {
 
 const cmul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
 
+// Lattice content for the reciprocal-space inset: nodes Σ h_i b_i (b_i = columns of B, the
+// component-frame reciprocal basis) within the view radius, nearest first. A free axis (N = 1, no
+// Laue constraint) turns its index into a continuous one: rods along that b_i through the nodes of
+// the other indices (with two free axes the sheets are drawn as grids of such rods).
+function latticeContent(B, free, { radius: R, toLab, nodes: maxNodes, rods: maxRods }) {
+  const b = [0, 1, 2].map((i) => [B[i], B[3 + i], B[6 + i]]);
+  const bl = b.map(toLab);
+  // |h_i| = |a_i · q| ≤ R |a_i|, with a_i (lab) the columns of bl^−T
+  const D = transpose(inverse([bl[0][0], bl[1][0], bl[2][0], bl[0][1], bl[1][1], bl[2][1], bl[0][2], bl[1][2], bl[2][2]]));
+  const n = [0, 1, 2].map((i) => Math.min(8, Math.floor(R * Math.hypot(D[i], D[3 + i], D[6 + i]) + 1e-9)));
+  const at = (hkl, v) => [0, 1, 2].map((r) => hkl[0] * v[0][r] + hkl[1] * v[1][r] + hkl[2] * v[2][r]);
+  const box = (axes, fn) => {
+    const hkl = [0, 0, 0];
+    const rec = (k) => {
+      if (k === axes.length) { fn(hkl.slice()); return; }
+      for (let x = -n[axes[k]]; x <= n[axes[k]]; x++) { hkl[axes[k]] = x; rec(k + 1); }
+    };
+    rec(0);
+  };
+  const fixed = [0, 1, 2].filter((i) => !free[i]);
+  if (!fixed.length) return {};
+  if (fixed.length === 3) {
+    const nodes = [];
+    box([0, 1, 2], (hkl) => {
+      const q = at(hkl, bl), r = Math.hypot(...q);
+      if (r <= R) nodes.push({ r, q: at(hkl, b), hkl });
+    });
+    nodes.sort((x, y) => x.r - y.r);
+    return { nodes: nodes.slice(0, maxNodes) };
+  }
+  const rods = [];
+  for (const f of [0, 1, 2].filter((i) => free[i])) {
+    const u = bl[f], uu = Math.hypot(...u);
+    box([0, 1, 2].filter((i) => i !== f), (hkl) => {
+      const q = at(hkl, bl);
+      const s = (q[0] * u[0] + q[1] * u[1] + q[2] * u[2]) / (uu * uu);
+      const r = Math.hypot(q[0] - s * u[0], q[1] - s * u[1], q[2] - s * u[2]);
+      if (r < R) rods.push({ r, q: at(hkl, b), dir: b[f], hkl: hkl.map((x, i) => (i === f ? null : x)) });
+    });
+  }
+  rods.sort((x, y) => x.r - y.r);
+  return { rods: rods.slice(0, maxRods) };
+}
+
 export default {
   kind: 'structure',
   id: 'periodic',
@@ -68,6 +112,23 @@ vec2 lattice$$(vec3 ql) {
   L = cmul(L, laue1(h.y, $Nb, corner));
   return cmul(L, laue1(h.z, $Nc, corner));
 }`,
+  // Reciprocal-space inset hook (src/physics/recip.js). Glow uses cpuLattice, so the peak widths
+  // are the shader's.
+  recip(p, d, view) {
+    const B = d.B.value; // columns a*, b*, c* in the component frame
+    const free = [p.Na, p.Nb, p.Nc].map((N) => N < 1.5);
+    return {
+      labels: ['a*', 'b*', 'c*'], basis: B, ...latticeContent(B, free, view),
+      // one node's own peak: the lattice intensity, but only within that node's cell (|Δh| < ½;
+      // the lattice factor is periodic, and the next cell belongs to the next node)
+      profile: (dql, node) => {
+        const dh = mulVec(d.At.value, dql);
+        if (dh.some((x, i) => !free[i] && Math.abs(x) >= 0.5)) return 0;
+        const L = this.cpuLattice([node.q[0] + dql[0], node.q[1] + dql[1], node.q[2] + dql[2]], p, d);
+        return Math.min(1, L[0] * L[0] + L[1] * L[1]);
+      },
+    };
+  },
   cpuLattice(ql, p, d) {
     const h = mulVec(d.At.value, ql);
     if (p.peak === 'gauss') {

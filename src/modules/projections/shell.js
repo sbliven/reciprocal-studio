@@ -18,6 +18,8 @@ vec4 project(vec2 uv, float m) {
   vec3 n = vec3(2.0 * w, r2 - 1.0) / (1.0 + r2);
   return vec4($R * n, 1.0);
 }`,
+  // Reciprocal-space inset hook: the whole sphere, faintly.
+  recip: (p) => [{ type: 'sphere', centre: [0, 0, 0], radius: p.R }],
   cpu(uv, m, p) {
     const s = Math.max(p.scale, 1e-4);
     const w = [(uv[0] * m) / s, (uv[1] * m) / s];
